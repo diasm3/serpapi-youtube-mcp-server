@@ -1,88 +1,38 @@
 # YouTube Data MCP Server
 
-A Model Context Protocol (MCP) server for extracting YouTube video transcripts, comments, and search results. Supports both **Stdio** and **StreamableHTTP** transports.
+<!-- mcp-name: io.github.diasm3/youtube-data-mcp -->
 
-## Features
+An [MCP](https://modelcontextprotocol.io) server for YouTube: transcripts, video info, comments and search.
+Transcripts need no API key; the other tools use [SerpApi](https://serpapi.com).
 
-- `getTranscript` - Extract subtitles/transcripts with optional timestamps
-- `getVideoInfo` - Get video metadata (title, views, comments count)
-- `getComments` - Fetch comments with pagination and sorting
-- `getCommentReplies` - Get replies to specific comments
-- `searchYoutube` - Search videos, channels, and playlists
+Built on the MCP TypeScript SDK v2 (spec **2026-07-28**). Clients that still speak the 2025 protocol
+(2025-06-18, 2025-11-25) are served from the same server, over stdio and Streamable HTTP.
 
-## What's New in v2.0
+## Tools
 
-- **Dual Transport**: Stdio (default) + StreamableHTTP for web integration
-- **Reliable Transcripts**: Replaced `youtube-transcript` with `youtube-caption-extractor` (bot detection bypass, serverless support)
-- **Timestamp Support**: Optional start time and duration for each transcript segment
-- **Modular Architecture**: Clean separation of concerns (config, types, services, tools)
-- **MCP SDK v1.25.2**: Latest SDK with improved stability
+| Tool | What it returns | SerpApi key |
+|------|-----------------|-------------|
+| `getTranscript` | Full transcript text, optional timestamped segments, basic video info | not needed |
+| `getVideoInfo` | Title, views, publish date, channel, comment count, comment paging tokens | needed |
+| `getComments` | One page of comments (relevance or newest), `nextPageToken`, per-comment `repliesToken` | needed |
+| `getCommentReplies` | Replies to one comment | needed |
+| `searchYoutube` | Video, channel and playlist results with paging | needed |
 
-## Requirements
+Every tool is read-only (`readOnlyHint`), declares an `outputSchema`, and returns `structuredContent`
+alongside a JSON text block, so clients can use typed results. Bad arguments and upstream failures come
+back as `isError` results with a message the model can act on.
 
-- Node.js 18+
-- SerpAPI key (for search, comments, video info)
+## Quick start
 
-## Installation
+Requires Node.js 20.12+.
 
-```bash
-git clone https://github.com/diasm3/serpapi-youtube-mcp-server.git
-cd serpapi-youtube-mcp-server
-npm install
-```
-
-## Configuration
-
-Create a `.env` file:
-
-```
-SERPAPI_KEY=your_serpapi_key_here
-PORT=3000  # optional, for HTTP mode
-```
-
-Get your SerpAPI key at [serpapi.com](https://serpapi.com/).
-
-## Running the Server
+### Claude Code
 
 ```bash
-# Build
-npm run build
-
-# Stdio mode (default) - for Claude Desktop, Cursor, etc.
-npm start
-
-# HTTP mode - for web applications
-npm start -- --http
-# or
-MCP_TRANSPORT=http npm start
+claude mcp add youtube-data -e SERPAPI_KEY=your_key -- npx -y youtube-data-mcp
 ```
 
-### HTTP Endpoints
-
-When running in HTTP mode:
-
-- `GET /health` - Health check
-- `POST /mcp` - MCP request handler
-
-## MCP Client Configuration
-
-### Claude Desktop / Cursor
-
-```json
-{
-  "mcpServers": {
-    "youtube-data": {
-      "command": "node",
-      "args": ["/path/to/serpapi-youtube-mcp-server/build/index.js"],
-      "env": {
-        "SERPAPI_KEY": "your_serpapi_key_here"
-      }
-    }
-  }
-}
-```
-
-### Using npx
+### Claude Desktop / Cursor / other MCP hosts
 
 ```json
 {
@@ -90,101 +40,76 @@ When running in HTTP mode:
     "youtube-data": {
       "command": "npx",
       "args": ["-y", "youtube-data-mcp"],
-      "env": {
-        "SERPAPI_KEY": "your_serpapi_key_here"
-      }
+      "env": { "SERPAPI_KEY": "your_key" }
     }
   }
 }
 ```
 
-## API Tools
+Leave `SERPAPI_KEY` out if you only need transcripts.
 
-### getTranscript
+## Streamable HTTP
 
-Extract transcript/subtitles from a YouTube video.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `url` | string | Yes | YouTube URL or video ID |
-| `lang` | string | No | Language code (default: 'en') |
-| `includeTimestamps` | boolean | No | Include start/duration per segment |
-
-```
-Get the Korean transcript for https://youtube.com/watch?v=xxxxx with timestamps
+```bash
+SERPAPI_KEY=your_key npx -y youtube-data-mcp --http      # or MCP_TRANSPORT=http
 ```
 
-### getVideoInfo
+- `POST /mcp` — MCP endpoint (stateless: a fresh server per request)
+- `GET /health` — health check
 
-Get video metadata using SerpAPI.
+| Variable | Default | |
+|----------|---------|---|
+| `PORT` | `3000` | |
+| `HOST` | `127.0.0.1` | Localhost binds get Host/Origin validation (DNS rebinding protection) automatically |
+| `ALLOWED_HOSTS` | — | Comma-separated hostnames to accept when binding to `0.0.0.0` (set this for remote deployments) |
+| `ALLOWED_ORIGINS` | — | Comma-separated hostnames of browser origins to accept (`app.example.com`; a full `https://app.example.com` is reduced to its hostname) |
+| `REQUEST_TIMEOUT_MS` | `30000` | Deadline for one tool call's requests to YouTube / SerpApi (positive integer, milliseconds) |
 
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `url` | string | Yes | YouTube URL or video ID |
+The server does not authenticate callers. Put it behind your own auth or a private network before
+exposing it, since every call spends your SerpApi quota.
 
-Returns: title, views, publish date, channel, comment count, pagination tokens
+## Development
 
-### getComments
+```bash
+git clone https://github.com/diasm3/serpapi-youtube-mcp-server.git
+cd serpapi-youtube-mcp-server
+npm install          # also builds
+npm test             # in-process client tests (offline); LIVE=1 npm test also fetches a real transcript
+npm run inspect      # MCP Inspector against build/index.js
+```
 
-Fetch video comments with pagination.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `url` | string | Conditional | Required for first page |
-| `limit` | number | No | Max comments (default: 100) |
-| `sort` | string | No | 'relevance' or 'time' |
-| `pageToken` | string | No | For pagination |
-
-### getCommentReplies
-
-Get replies to a specific comment.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `pageToken` | string | Yes | `repliesToken` from comment |
-
-### searchYoutube
-
-Search YouTube for videos, channels, playlists.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `query` | string | Yes | Search query |
-| `limit` | number | No | Max results (default: 10) |
-| `gl` | string | No | Country code (us, kr, jp) |
-| `hl` | string | No | Language code (en, ko, ja) |
-| `sp` | string | No | Filter parameter |
-| `pageToken` | string | No | For pagination |
-
-## Project Structure
+A `.env` file in the working directory is loaded automatically (`SERPAPI_KEY=...`).
 
 ```
 src/
-├── index.ts          # Server entry (Stdio + HTTP)
-├── config/           # Environment configuration
-├── types/            # Zod schemas + TypeScript types
+├── index.ts          # Entry: serveStdio (default) or createMcpHandler + Express (--http)
+├── server.ts         # McpServer factory
+├── tools/            # registerTool definitions (input/output schemas, annotations)
 ├── services/
-│   ├── serpapi.ts    # SerpAPI integration
-│   └── youtube.ts    # Transcript extraction
-├── tools/            # MCP tool definitions
-└── utils/            # Helper functions
+│   ├── serpapi.ts    # SerpApi calls
+│   └── youtube.ts    # Transcript extraction (youtube-caption-extractor)
+├── types/            # Zod output schemas → TypeScript types
+└── utils/
+test/                 # node:test + @modelcontextprotocol/client
+server.json           # MCP Registry metadata
 ```
+
+## What's new in v3.0
+
+- MCP TypeScript SDK v2 (`@modelcontextprotocol/server`), spec 2026-07-28, still compatible with 2025-era clients
+- `serveStdio` / `createMcpHandler` entry points; Express app with DNS rebinding protection by default
+- `registerTool` with `title`, read-only annotations and `outputSchema` for every tool; Zod 4
+- Cancellation and timeouts for upstream calls; clearer error messages; SerpApi errors surfaced
+- `youtube.com/live/` and `m.youtube.com` URLs; `.env` loaded without dotenv
+- Listed for the official MCP Registry (`server.json`, `mcpName`)
+- Breaking: Node.js 20.12+; HTTP mode binds `127.0.0.1` by default (set `HOST`/`ALLOWED_HOSTS` to expose it)
 
 ## Troubleshooting
 
-### Transcript not available
-- Some videos don't have captions enabled
-- Try different language codes (en, ko, ja, etc.)
-- Auto-generated captions may not be available for all videos
-
-### SerpAPI errors
-- Verify your API key is valid
-- Check your SerpAPI quota/limits
-- Ensure the video is publicly accessible
-
-### HTTP mode not starting
-- Check if PORT is already in use
-- Verify environment variables are set
+- **No transcript**: the video may have no captions in that language — try `lang` `en`, `ko`, `ja`, …
+  Datacenter IPs are sometimes blocked by YouTube; run locally or behind a residential connection.
+- **SerpApi errors**: check the key and your quota at serpapi.com. The error text from SerpApi is passed through.
+- **HTTP 403**: the request's `Host` or `Origin` isn't allowed — set `ALLOWED_HOSTS` / `ALLOWED_ORIGINS`.
 
 ## License
 

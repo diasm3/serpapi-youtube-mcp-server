@@ -1,42 +1,46 @@
-const VIDEO_ID_PATTERNS = [
-  /^[a-zA-Z0-9_-]{11}$/,
-  /(?:https?:\/\/)?(?:www\.)?youtube\.com\/watch\?v=([a-zA-Z0-9_-]{11})/,
-  /(?:https?:\/\/)?(?:www\.)?youtube\.com\/embed\/([a-zA-Z0-9_-]{11})/,
-  /(?:https?:\/\/)?(?:www\.)?youtube\.com\/v\/([a-zA-Z0-9_-]{11})/,
-  /(?:https?:\/\/)?(?:www\.)?youtu\.be\/([a-zA-Z0-9_-]{11})/,
-  /(?:https?:\/\/)?(?:www\.)?youtube\.com\/shorts\/([a-zA-Z0-9_-]{11})/,
+const VIDEO_ID = /^[a-zA-Z0-9_-]{11}$/
+const VIDEO_URL_PATTERNS = [
+  /youtube\.com\/watch\?(?:.*&)?v=([a-zA-Z0-9_-]{11})/,
+  /youtube\.com\/(?:embed|v|shorts|live)\/([a-zA-Z0-9_-]{11})/,
+  /youtu\.be\/([a-zA-Z0-9_-]{11})/,
 ]
 
 export function getVideoId(urlOrId: string): string | null {
-  if (VIDEO_ID_PATTERNS[0].test(urlOrId)) {
-    return urlOrId
+  const s = urlOrId.trim()
+  if (VIDEO_ID.test(s)) return s
+  for (const re of VIDEO_URL_PATTERNS) {
+    const m = s.match(re)
+    if (m?.[1]) return m[1]
   }
-
-  for (let i = 1; i < VIDEO_ID_PATTERNS.length; i++) {
-    const match = urlOrId.match(VIDEO_ID_PATTERNS[i])
-    if (match?.[1]) {
-      return match[1]
-    }
-  }
-
   return null
 }
 
-export function createToolResponse<T>(output: T): {
-  content: Array<{ type: "text"; text: string }>
-  structuredContent: T
-} {
+export function requireVideoId(urlOrId: string): string {
+  const id = getVideoId(urlOrId)
+  if (!id) throw new Error(`Invalid YouTube URL or video ID: "${urlOrId}". Pass a youtube.com/watch, youtu.be or shorts URL, or the 11-character video ID.`)
+  return id
+}
+
+/** Text + structured result. The SDK validates `structuredContent` against the tool's outputSchema. */
+export function toolResult<T extends Record<string, unknown>>(output: T) {
   return {
-    content: [{ type: "text", text: JSON.stringify(output, null, 2) }],
+    content: [{ type: "text" as const, text: JSON.stringify(output, null, 2) }],
     structuredContent: output,
   }
 }
 
-export function createErrorResponse(error: unknown): {
-  content: Array<{ type: "text"; text: string }>
-} {
-  const message = error instanceof Error ? error.message : "Unknown error"
-  return {
-    content: [{ type: "text", text: `Error: ${message}` }],
-  }
+// Third-party JSON is loosely typed; coerce to the shapes the output schemas promise.
+export const str = (v: unknown): string | undefined =>
+  v === null || v === undefined || v === "" ? undefined : typeof v === "string" ? v : String(v)
+
+export const num = (v: unknown): number | undefined => {
+  if (typeof v === "number" && Number.isFinite(v)) return v
+  if (typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v))) return Number(v)
+  return undefined
 }
+
+export const rec = (v: unknown): Record<string, unknown> | undefined =>
+  v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined
+
+export const recs = (v: unknown): Record<string, unknown>[] | undefined =>
+  Array.isArray(v) ? v.map(rec).filter((x): x is Record<string, unknown> => !!x) : undefined

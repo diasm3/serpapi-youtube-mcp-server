@@ -1,53 +1,51 @@
 import { config } from "../config/index.js"
-import type {
-  VideoInfoResponse,
-  CommentsResponse,
-  RepliesResponse,
-  SearchResponse,
-  Comment,
-  Reply,
-} from "../types/index.js"
+import type { Comment, Comments, Replies, Reply, Search, VideoInfo } from "../types/index.js"
+import { num, rec, recs, str } from "../utils/helpers.js"
 
-async function fetchFromSerpApi(params: Record<string, string>): Promise<Record<string, unknown>> {
-  const url = new URL(config.serpApiBaseUrl)
-  
-  Object.entries({ api_key: config.serpApiKey, ...params }).forEach(([key, value]) => {
-    url.searchParams.append(key, value)
-  })
-
-  const response = await fetch(url.toString(), {
-    headers: { "Content-Type": "application/json" },
-  })
-
-  if (!response.ok) {
-    const errorText = await response.text()
-    throw new Error(`SerpAPI error: ${response.status} - ${errorText}`)
+async function fetchFromSerpApi(params: Record<string, string>, signal?: AbortSignal): Promise<Record<string, unknown>> {
+  if (!config.serpApiKey) {
+    throw new Error("SERPAPI_KEY is not set. Add it to the server's environment (get a key at https://serpapi.com).")
   }
+  const url = new URL(config.serpApiBaseUrl)
+  for (const [k, v] of Object.entries({ ...params, api_key: config.serpApiKey })) url.searchParams.set(k, v)
 
-  return response.json() as Promise<Record<string, unknown>>
+  const timeout = AbortSignal.timeout(config.requestTimeoutMs)
+  const response = await fetch(url, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout })
+  const body = (await response.json().catch(() => ({}))) as Record<string, unknown>
+  // SerpApi answers 200 with an `error` string when a search or page is simply empty — that is a result, not a failure.
+  const empty = response.ok && typeof body.error === "string" && /returned any results|no results/i.test(body.error)
+  if (!empty && (!response.ok || typeof body.error === "string")) {
+    // Bad key, quota, bad parameters. Never echo the request URL (it carries the key).
+    throw new Error(`SerpApi error (${response.status}): ${str(body.error) ?? response.statusText}`)
+  }
+  return body
 }
 
-export async function getVideoInfo(videoId: string): Promise<VideoInfoResponse> {
-  if (!config.serpApiKey) {
-    throw new Error("SERPAPI_KEY is not set in environment variables")
-  }
-
-  const data = await fetchFromSerpApi({
-    engine: "youtube_video",
-    v: videoId,
-  })
-
-  const sortingTokens = data.comments_sorting_token as Array<{ title: string; token: string }> | undefined
+export async function getVideoInfo(videoId: string, signal?: AbortSignal): Promise<VideoInfo> {
+  const data = await fetchFromSerpApi({ engine: "youtube_video", v: videoId }, signal)
+  const sorting = recs(data.comments_sorting_token)
+    ?.map((t) => ({ title: str(t.title) ?? "", token: str(t.token) ?? "" }))
+    .filter((t) => t.token)
 
   return {
     videoId,
-    title: data.title as string | undefined,
-    viewCount: data.views as string | undefined,
-    publishDate: data.published_date as string | undefined,
-    channelName: (data.channel as Record<string, unknown>)?.name as string | undefined,
-    commentCount: data.extracted_comment_count as number | undefined,
-    commentsNextPageToken: data.comments_next_page_token as string | undefined,
-    commentsSortingTokens: sortingTokens,
+    title: str(data.title),
+    viewCount: str(data.views ?? data.extracted_views),
+    publishDate: str(data.published_date),
+    channelName: str(rec(data.channel)?.name),
+    commentCount: num(data.extracted_comment_count),
+    commentsNextPageToken: str(data.comments_next_page_token),
+    commentsSortingTokens: sorting?.length ? sorting : undefined,
+  }
+}
+
+function toReply(c: Record<string, unknown>): Reply {
+  return {
+    commentId: str(c.comment_id) ?? "",
+    author: str(rec(c.channel)?.name) ?? "Anonymous",
+    text: str(c.content) ?? "",
+    time: str(c.published_date) ?? "",
+    likes: num(c.extracted_vote_count) ?? 0,
   }
 }
 
@@ -55,144 +53,74 @@ export async function getComments(
   videoId: string | undefined,
   limit: number,
   sort: "relevance" | "time",
-  pageToken?: string
-): Promise<CommentsResponse> {
-  if (!config.serpApiKey) {
-    throw new Error("SERPAPI_KEY is not set in environment variables")
-  }
-
-  let tokenToUse = pageToken
-  let extractedVideoId = videoId || ""
-
-  if (!pageToken && videoId) {
-    const videoInfo = await getVideoInfo(videoId)
-    extractedVideoId = videoInfo.videoId
-    tokenToUse = videoInfo.commentsNextPageToken
-
-    if (sort === "time" && videoInfo.commentsSortingTokens) {
-      const newestFirstToken = videoInfo.commentsSortingTokens.find((token) =>
-        token.title.toLowerCase().includes("newest")
-      )
-      if (newestFirstToken) {
-        tokenToUse = newestFirstToken.token
-      }
+  pageToken?: string,
+  signal?: AbortSignal
+): Promise<Comments> {
+  let token = pageToken
+  if (!token && videoId) {
+    const info = await getVideoInfo(videoId, signal)
+    token = info.commentsNextPageToken
+    if (sort === "time") {
+      token = info.commentsSortingTokens?.find((t) => /newest/i.test(t.title))?.token ?? token
     }
   }
+  if (!token) throw new Error("This video has no comments, or comments are turned off.")
 
-  if (!tokenToUse) {
-    throw new Error("Could not find valid comments token")
-  }
-
-  const data = await fetchFromSerpApi({
-    engine: "youtube_video",
-    next_page_token: tokenToUse,
-  })
-
-  const rawComments = data.comments as Array<Record<string, unknown>> | undefined
-
-  if (!rawComments || !Array.isArray(rawComments)) {
-    return {
-      videoId: extractedVideoId,
-      videoTitle: data.title as string | undefined,
-      comments: [],
-      commentCount: 0,
-      nextPageToken: data.comments_next_page_token as string | undefined,
-    }
-  }
-
-  const comments: Comment[] = rawComments.slice(0, limit).map((comment) => ({
-    commentId: (comment.comment_id as string) || "",
-    author: ((comment.channel as Record<string, unknown>)?.name as string) || "Anonymous",
-    text: (comment.content as string) || "",
-    time: (comment.published_date as string) || "",
-    likes: (comment.extracted_vote_count as number) || 0,
-    replies: (comment.replies_count as number) || 0,
-    repliesToken: (comment.replies_next_page_token as string) || null,
+  const data = await fetchFromSerpApi({ engine: "youtube_video", next_page_token: token }, signal)
+  const comments: Comment[] = (recs(data.comments) ?? []).slice(0, limit).map((c) => ({
+    ...toReply(c),
+    replies: num(c.replies_count) ?? 0,
+    repliesToken: str(c.replies_next_page_token),
   }))
 
   return {
-    videoId: (data.video_id as string) || extractedVideoId,
-    videoTitle: data.title as string | undefined,
+    videoId: str(data.video_id) ?? videoId ?? "",
+    videoTitle: str(data.title),
     comments,
     commentCount: comments.length,
-    nextPageToken: data.comments_next_page_token as string | undefined,
+    nextPageToken: str(data.comments_next_page_token),
   }
 }
 
-export async function getReplies(pageToken: string): Promise<RepliesResponse> {
-  if (!config.serpApiKey) {
-    throw new Error("SERPAPI_KEY is not set in environment variables")
-  }
-
-  const data = await fetchFromSerpApi({
-    engine: "youtube_video",
-    next_page_token: pageToken,
-  })
-
-  const rawReplies = data.replies as Array<Record<string, unknown>> | undefined
-
-  if (!rawReplies || !Array.isArray(rawReplies)) {
-    return {
-      parentCommentId: (data.comment_parent_id as string) || "",
-      replies: [],
-      replyCount: 0,
-      nextPageToken: data.replies_next_page_token as string | undefined,
-    }
-  }
-
-  const replies: Reply[] = rawReplies.map((reply) => ({
-    commentId: (reply.comment_id as string) || "",
-    author: ((reply.channel as Record<string, unknown>)?.name as string) || "Anonymous",
-    text: (reply.content as string) || "",
-    time: (reply.published_date as string) || "",
-    likes: (reply.extracted_vote_count as number) || 0,
-  }))
-
+export async function getReplies(pageToken: string, signal?: AbortSignal): Promise<Replies> {
+  const data = await fetchFromSerpApi({ engine: "youtube_video", next_page_token: pageToken }, signal)
+  const replies = (recs(data.replies) ?? []).map(toReply)
   return {
-    parentCommentId: (data.comment_parent_id as string) || "",
+    parentCommentId: str(data.comment_parent_id) ?? "",
     replies,
     replyCount: replies.length,
-    nextPageToken: data.replies_next_page_token as string | undefined,
+    nextPageToken: str(data.replies_next_page_token),
   }
 }
 
 export async function searchYouTube(
   query: string,
   limit: number,
-  gl?: string,
-  hl?: string,
-  sp?: string,
-  pageToken?: string
-): Promise<SearchResponse> {
-  if (!config.serpApiKey) {
-    throw new Error("SERPAPI_KEY is not set in environment variables")
-  }
-
-  const params: Record<string, string> = {
-    engine: "youtube",
-    search_query: query,
-  }
-
-  if (gl) params.gl = gl
-  if (hl) params.hl = hl
+  opts: { gl?: string; hl?: string; sp?: string; pageToken?: string },
+  signal?: AbortSignal
+): Promise<Search> {
+  const params: Record<string, string> = { engine: "youtube", search_query: query }
+  if (opts.gl) params.gl = opts.gl
+  if (opts.hl) params.hl = opts.hl
+  // SerpApi pages YouTube results through `sp`, so a page token replaces the filter.
+  const sp = opts.pageToken || opts.sp // "" must not drop the filter
   if (sp) params.sp = sp
-  if (pageToken) params.sp = pageToken
 
-  const data = await fetchFromSerpApi(params)
-
-  const videoResults = data.video_results as Array<Record<string, unknown>> | undefined
-  const pagination = data.pagination as Record<string, unknown> | undefined
+  const data = await fetchFromSerpApi(params, signal)
+  const pagination = rec(data.pagination)
 
   return {
-    searchMetadata: data.search_metadata as Record<string, unknown> | undefined,
-    searchParameters: data.search_parameters as Record<string, unknown> | undefined,
-    videoResults: videoResults?.slice(0, limit) || [],
-    channelResults: data.channel_results as Array<Record<string, unknown>> | undefined,
-    playlistResults: data.playlist_results as Array<Record<string, unknown>> | undefined,
-    pagination: pagination ? {
-      current: pagination.current as number | undefined,
-      next: pagination.next as string | undefined,
-      nextPageToken: pagination.next_page_token as string | undefined,
-    } : undefined,
+    searchMetadata: rec(data.search_metadata),
+    searchParameters: rec(data.search_parameters),
+    videoResults: (recs(data.video_results) ?? []).slice(0, limit),
+    channelResults: recs(data.channel_results),
+    playlistResults: recs(data.playlist_results),
+    pagination: pagination
+      ? {
+          current: num(pagination.current),
+          next: str(pagination.next),
+          nextPageToken: str(pagination.next_page_token),
+        }
+      : undefined,
   }
 }
