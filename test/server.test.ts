@@ -1,10 +1,14 @@
 import assert from "node:assert/strict"
+import { mkdtempSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { before, describe, it } from "node:test"
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client"
 import { createMcpHandler } from "@modelcontextprotocol/server"
 
 // Offline by default. LIVE=1 also fetches a real transcript from YouTube.
 process.env.SERPAPI_KEY = ""
+process.env.XDG_CONFIG_HOME = mkdtempSync(join(tmpdir(), "ytmcp-")) // ignore a key saved by `setup` on this machine
 const { createServer } = await import("../src/server.js")
 const { getVideoId } = await import("../src/utils/helpers.js")
 

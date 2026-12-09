@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs"
+import { loadSavedKey } from "./keyfile.js"
 
 // Load .env when present (Node >= 20.12). Never print here: stdout is the stdio protocol channel.
 try {
@@ -43,7 +44,8 @@ export function hostnames(v: string | undefined): string[] | undefined {
 }
 
 export const config = {
-  serpApiKey: process.env.SERPAPI_KEY || "",
+  // The environment wins; otherwise the key saved by `youtube-data-mcp setup`.
+  serpApiKey: process.env.SERPAPI_KEY?.trim() || loadSavedKey() || "",
   serpApiBaseUrl: "https://serpapi.com/search.json",
   requestTimeoutMs: positiveInt("REQUEST_TIMEOUT_MS", process.env.REQUEST_TIMEOUT_MS, 30_000),
   // "0" turns the cache off; anything else that is not a positive integer keeps the default.
@@ -61,6 +63,6 @@ export const config = {
 
 export function validateConfig(): void {
   if (!config.serpApiKey) {
-    console.error("Warning: SERPAPI_KEY is not set. getVideoInfo, getComments, getCommentReplies and searchYoutube will fail; getTranscript still works.")
+    console.error("Warning: SERPAPI_KEY is not set (run `npx youtube-data-mcp setup` to save one). getVideoInfo, getComments, getCommentReplies and searchYoutube will fail; getTranscript still works.")
   }
 }

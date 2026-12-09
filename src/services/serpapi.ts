@@ -14,7 +14,7 @@ function fetchFromSerpApi(params: Record<string, string>, signal?: AbortSignal):
 
 async function requestSerpApi(params: Record<string, string>, signal?: AbortSignal): Promise<Record<string, unknown>> {
   if (!config.serpApiKey) {
-    throw new Error("SERPAPI_KEY is not set. Add it to the server's environment (get a key at https://serpapi.com).")
+    throw new Error("SERPAPI_KEY is not set. Ask the user to run `npx youtube-data-mcp setup` in a terminal (it saves a key for this server), or to add SERPAPI_KEY to the server's environment. Keys: https://serpapi.com/manage-api-key")
   }
   const url = new URL(config.serpApiBaseUrl)
   for (const [k, v] of Object.entries({ ...params, api_key: config.serpApiKey })) url.searchParams.set(k, v)

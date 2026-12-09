@@ -1,15 +1,22 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
+import { mkdtempSync, statSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { createServer } from "node:net"
 import { afterEach, describe, it } from "node:test"
 
 // SerpApi calls are mocked: no network, no real key.
 process.env.SERPAPI_KEY = "test-key"
+// Never read or write the real saved key from tests.
+process.env.XDG_CONFIG_HOME = mkdtempSync(join(tmpdir(), "ytmcp-"))
 process.env.CACHE_TTL_MS = "0" // each test mocks its own SerpApi answer
 const { hostnames, positiveInt } = await import("../src/config/index.js")
 const serpapi = await import("../src/services/serpapi.js")
 const { clock, parseWatchPage, realTitle, sliceTranscript, toCaptions } = await import("../src/services/youtube.js")
 const { TtlCache } = await import("../src/utils/cache.js")
+const { keyFilePath, loadSavedKey, saveKey } = await import("../src/config/keyfile.js")
+const { checkKey } = await import("../src/setup/index.js")
 
 const realFetch = globalThis.fetch
 afterEach(() => {
@@ -133,6 +140,56 @@ describe("serpapi", () => {
     const r = await serpapi.getComments(undefined, 100, "relevance", "TOKEN")
     assert.deepEqual(r.comments[0], { commentId: "c1", author: "A", text: "hi", time: "1 day ago", likes: 12, replies: 0, repliesToken: undefined })
     assert.equal(r.nextPageToken, "N")
+  })
+})
+
+describe("setup", () => {
+  it("saves the key for the current user only and reads it back", () => {
+    assert.equal(loadSavedKey(), undefined)
+    const file = saveKey("  abc123  ")
+    assert.equal(file, keyFilePath())
+    assert.ok(file.startsWith(process.env.XDG_CONFIG_HOME!))
+    assert.equal(loadSavedKey(), "abc123")
+    if (process.platform !== "win32") assert.equal(statSync(file).mode & 0o777, 0o600)
+    writeFileSync(file, "not json")
+    assert.equal(loadSavedKey(), undefined)
+  })
+  it("checks a key with the Account API without leaking it", async () => {
+    let calls = mockFetch(200, { plan_name: "Free Plan", total_searches_left: 97, account_email: "x@example.com" })
+    assert.deepEqual(await checkKey("k1"), { ok: true, plan: "Free Plan", searchesLeft: 97 })
+    assert.equal(calls[0].pathname, "/account.json")
+    calls = mockFetch(401, { error: "Invalid API key. Your API key should be here: https://serpapi.com/manage-api-key" })
+    const bad = await checkKey("secret-key")
+    assert.equal(bad.ok, false)
+    assert.ok(!bad.ok && /Invalid API key/.test(bad.message) && !bad.message.includes("secret-key"))
+    globalThis.fetch = (async () => {
+      throw new Error("offline")
+    }) as typeof fetch
+    const down = await checkKey("secret-key")
+    assert.ok(!down.ok && /Could not reach SerpApi \(offline\)/.test(down.message))
+  })
+  it("status and non-interactive setup fail clearly without a key", async () => {
+    const run = (args: string[], input = "") =>
+      new Promise<{ code: number | null; out: string }>((ok) => {
+        const child = spawn(process.execPath, ["--import", "tsx", "src/index.ts", ...args], {
+          env: { ...process.env, SERPAPI_KEY: "", XDG_CONFIG_HOME: mkdtempSync(join(tmpdir(), "ytmcp-")) },
+          stdio: ["pipe", "pipe", "pipe"],
+        })
+        let out = ""
+        child.stdout.on("data", (d) => (out += d))
+        child.stderr.on("data", (d) => (out += d))
+        child.stdin.end(input)
+        child.on("exit", (code) => ok({ code, out }))
+      })
+    const status = await run(["status"])
+    assert.equal(status.code, 1)
+    assert.match(status.out, /No SerpApi key/)
+    const setup = await run(["setup"])
+    assert.equal(setup.code, 1)
+    assert.match(setup.out, /No key on stdin/)
+    const help = await run(["--help"])
+    assert.equal(help.code, 0)
+    assert.match(help.out, /setup +Save and check a SerpApi key/)
   })
 })
 

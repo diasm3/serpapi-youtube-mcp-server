@@ -47,27 +47,44 @@ Ready-made workflows. In Claude Code they are slash commands, e.g. `/mcp__youtub
 
 Requires Node.js 20.12+.
 
-### Claude Code
+### 1. Set up a SerpApi key (one time)
 
 ```bash
-claude mcp add youtube-data -e SERPAPI_KEY=your_key -- npx -y youtube-data-mcp
+npx youtube-data-mcp setup
 ```
 
-### Claude Desktop / Cursor / other MCP hosts
+The wizard opens the SerpApi key page, takes the key without showing it, checks it (SerpApi's free
+Account API — no search credit) and shows your plan and searches left. It saves the key to
+`~/.config/youtube-data-mcp/config.json` (`%APPDATA%` on Windows) readable by you only, and offers to add
+the server to Claude Code. Client configs then need no key.
+
+`npx youtube-data-mcp status` shows where the key comes from, whether it works and how many searches are left.
+Skip this step if you only need transcripts.
+
+### 2. Add the server to your client
+
+Claude Code (the wizard can do this for you):
+
+```bash
+claude mcp add youtube-data -s user -- npx -y youtube-data-mcp@latest
+```
+
+Claude Desktop / Cursor / other MCP hosts:
 
 ```json
 {
   "mcpServers": {
     "youtube-data": {
       "command": "npx",
-      "args": ["-y", "youtube-data-mcp"],
-      "env": { "SERPAPI_KEY": "your_key" }
+      "args": ["-y", "youtube-data-mcp@latest"]
     }
   }
 }
 ```
 
-Leave `SERPAPI_KEY` out if you only need transcripts.
+A `SERPAPI_KEY` environment variable still works and takes priority over the saved key
+(`"env": { "SERPAPI_KEY": "your_key" }`, or `claude mcp add ... -e SERPAPI_KEY=your_key`).
+In scripts, pipe the key in: `printf %s "$KEY" | npx youtube-data-mcp setup`.
 
 ## Streamable HTTP
 
@@ -104,7 +121,8 @@ A `.env` file in the working directory is loaded automatically (`SERPAPI_KEY=...
 
 ```
 src/
-├── index.ts          # Entry: serveStdio (default) or createMcpHandler + Express (--http)
+├── index.ts          # Entry: serveStdio (default), createMcpHandler + Express (--http), or a CLI command
+├── setup/            # `setup` / `status` commands: SerpApi key wizard and check
 ├── server.ts         # McpServer factory
 ├── icons.ts          # Inline SVG icon for the server, tools, prompts and resource
 ├── tools/            # registerTool definitions (input/output schemas, annotations)
@@ -128,6 +146,8 @@ server.json           # MCP Registry metadata
 - Prompts: `summarize-video`, `analyze-comments`, `research-topic`
 - Resource template `youtube://transcript/{videoId}/{lang}`
 - In-memory cache for SerpApi results and transcripts (`CACHE_TTL_MS`)
+- `npx youtube-data-mcp setup`: key wizard (validated for free, saved for your user only, optional Claude Code
+  registration); `status` checks the key and searches left. `SERPAPI_KEY` still takes priority.
 - Icons for the server, tools, prompts and resource; cache hints on list results (spec 2026-07-28)
 
 ## What's new in v3.1
@@ -149,7 +169,7 @@ server.json           # MCP Registry metadata
 
 - **No transcript**: the video may have no captions in that language — try `lang` `en`, `ko`, `ja`, …
   Datacenter IPs are sometimes blocked by YouTube; run locally or behind a residential connection.
-- **SerpApi errors**: check the key and your quota at serpapi.com. The error text from SerpApi is passed through.
+- **SerpApi errors**: run `npx youtube-data-mcp status` to check the key and searches left. The error text from SerpApi is passed through.
 - **HTTP 403**: the request's `Host` or `Origin` isn't allowed — set `ALLOWED_HOSTS` / `ALLOWED_ORIGINS`.
 
 ## License

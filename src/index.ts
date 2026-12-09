@@ -5,6 +5,7 @@ import { createMcpHandler } from "@modelcontextprotocol/server"
 import { serveStdio } from "@modelcontextprotocol/server/stdio"
 import { config, validateConfig } from "./config/index.js"
 import { createServer } from "./server.js"
+import { runCli } from "./setup/index.js"
 
 // stdout is the stdio protocol channel — log with console.error only.
 
@@ -48,9 +49,14 @@ function startHttp(): void {
   process.on("SIGTERM", stop)
 }
 
-validateConfig()
-if (process.argv.includes("--http") || process.env.MCP_TRANSPORT === "http") {
-  startHttp()
+const cli = runCli(process.argv.slice(2))
+if (cli) {
+  cli.then((code) => process.exit(code))
 } else {
-  startStdio()
+  validateConfig()
+  if (process.argv.includes("--http") || process.env.MCP_TRANSPORT === "http") {
+    startHttp()
+  } else {
+    startStdio()
+  }
 }
