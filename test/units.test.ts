@@ -5,9 +5,11 @@ import { afterEach, describe, it } from "node:test"
 
 // SerpApi calls are mocked: no network, no real key.
 process.env.SERPAPI_KEY = "test-key"
+process.env.CACHE_TTL_MS = "0" // each test mocks its own SerpApi answer
 const { hostnames, positiveInt } = await import("../src/config/index.js")
 const serpapi = await import("../src/services/serpapi.js")
-const { parseWatchPage, realTitle } = await import("../src/services/youtube.js")
+const { clock, parseWatchPage, realTitle, sliceTranscript, toCaptions } = await import("../src/services/youtube.js")
+const { TtlCache } = await import("../src/utils/cache.js")
 
 const realFetch = globalThis.fetch
 afterEach(() => {
@@ -131,6 +133,71 @@ describe("serpapi", () => {
     const r = await serpapi.getComments(undefined, 100, "relevance", "TOKEN")
     assert.deepEqual(r.comments[0], { commentId: "c1", author: "A", text: "hi", time: "1 day ago", likes: 12, replies: 0, repliesToken: undefined })
     assert.equal(r.nextPageToken, "N")
+  })
+})
+
+describe("cache", () => {
+  it("expires entries and evicts the least recently used", (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: 0 })
+    const c = new TtlCache<number>(1000, 2)
+    c.set("a", 1)
+    c.set("b", 2)
+    assert.equal(c.get("a"), 1) // a is now the most recent
+    c.set("c", 3) // evicts b
+    assert.equal(c.get("b"), undefined)
+    t.mock.timers.tick(1000)
+    assert.equal(c.get("a"), undefined)
+  })
+  it("does not cache failures, and a zero TTL caches nothing", async () => {
+    const c = new TtlCache<number>(1000, 10)
+    await assert.rejects(c.getOrLoad("k", () => Promise.reject(new Error("boom"))))
+    assert.equal(await c.getOrLoad("k", async () => 7), 7)
+    assert.equal(await c.getOrLoad("k", async () => 8), 7)
+    const off = new TtlCache<number>(0, 10)
+    off.set("k", 1)
+    assert.equal(off.get("k"), undefined)
+  })
+})
+
+describe("transcript", () => {
+  // 0-100 s, one caption every 10 s
+  const captions = toCaptions(Array.from({ length: 11 }, (_, i) => ({ start: String(i * 10), dur: "9.5", text: ` word${i}\n ` })))
+
+  it("formats clock times", () => {
+    assert.equal(clock(65.9), "1:05")
+    assert.equal(clock(3725), "1:02:05")
+  })
+  it("returns plain text, or one timestamped line per ~30 s", () => {
+    const plain = sliceTranscript(captions, { timestamps: false, maxChars: 10_000 })
+    assert.equal(plain.text, "word0 word1 word2 word3 word4 word5 word6 word7 word8 word9 word10")
+    assert.deepEqual([plain.startSec, plain.endSec, plain.nextStartSec], [0, 110, undefined])
+    const lines = sliceTranscript(captions, { timestamps: true, maxChars: 10_000 }).text.split("\n")
+    assert.deepEqual(lines, ["[0:00] word0 word1 word2", "[0:30] word3 word4 word5", "[1:00] word6 word7 word8", "[1:30] word9 word10"])
+  })
+  it("reads a time range", () => {
+    const r = sliceTranscript(captions, { timestamps: false, startSec: 20, endSec: 50, maxChars: 10_000 })
+    assert.equal(r.text, "word2 word3 word4")
+    assert.deepEqual([r.startSec, r.endSec], [20, 50])
+    assert.throws(() => sliceTranscript(captions, { timestamps: false, startSec: 500, maxChars: 10_000 }), /runs from 0 to 110 s \(1:50\)/)
+  })
+  it("pages through the whole transcript without gaps or repeats", () => {
+    for (const timestamps of [false, true]) {
+      const parts: string[] = []
+      let startSec: number | undefined
+      do {
+        const r = sliceTranscript(captions, { timestamps, startSec, maxChars: 25 })
+        parts.push(r.text)
+        startSec = r.nextStartSec
+      } while (startSec !== undefined)
+      assert.ok(parts.length > 1)
+      const words = parts.join(" ").replace(/\[[\d:]+\]/g, "").split(/\s+/).filter(Boolean)
+      assert.deepEqual(words, captions.map((c) => c.text), String(timestamps))
+    }
+  })
+  it("always returns at least one unit, even when it exceeds maxChars", () => {
+    const r = sliceTranscript(captions, { timestamps: true, maxChars: 5 })
+    assert.equal(r.text, "[0:00] word0 word1 word2")
+    assert.equal(r.nextStartSec, 30)
   })
 })
 

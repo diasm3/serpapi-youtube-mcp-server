@@ -1,8 +1,18 @@
 import { config } from "../config/index.js"
 import type { Comment, Comments, Replies, Reply, Search, SearchChannel, SearchPlaylist, SearchVideo, VideoInfo } from "../types/index.js"
+import { TtlCache } from "../utils/cache.js"
 import { num, rec, recs, str } from "../utils/helpers.js"
 
-async function fetchFromSerpApi(params: Record<string, string>, signal?: AbortSignal): Promise<Record<string, unknown>> {
+// Identical SerpApi calls within the TTL are answered from memory: no credit, no latency.
+const responses = new TtlCache<Record<string, unknown>>(config.cacheTtlMs, 100)
+
+function fetchFromSerpApi(params: Record<string, string>, signal?: AbortSignal): Promise<Record<string, unknown>> {
+  // Key on the request parameters only — never on the API key.
+  const key = JSON.stringify(Object.entries(params).sort(([a], [b]) => a.localeCompare(b)))
+  return responses.getOrLoad(key, () => requestSerpApi(params, signal))
+}
+
+async function requestSerpApi(params: Record<string, string>, signal?: AbortSignal): Promise<Record<string, unknown>> {
   if (!config.serpApiKey) {
     throw new Error("SERPAPI_KEY is not set. Add it to the server's environment (get a key at https://serpapi.com).")
   }

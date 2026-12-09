@@ -3,6 +3,7 @@ import * as z from "zod"
 import * as serpapi from "../services/serpapi.js"
 import * as youtube from "../services/youtube.js"
 import { CommentsSchema, RepliesSchema, SearchSchema, TranscriptSchema, VideoInfoSchema } from "../types/index.js"
+import { ICONS } from "../icons.js"
 import { requireVideoId, toolResult } from "../utils/helpers.js"
 
 // Every tool only reads public YouTube data from outside services.
@@ -17,17 +18,24 @@ export function registerTools(server: McpServer): void {
     {
       title: "Get YouTube transcript",
       description:
-        "Extract the transcript (captions) of a YouTube video as plain text, with basic video metadata. Set includeTimestamps for per-segment start/duration. Does not need a SerpApi key.",
+        "Read the transcript (captions) of a YouTube video, with basic video metadata. Long transcripts come in parts of about maxChars: when nextStartSec is present, call again with startSec set to it. startSec/endSec also read just one section. includeTimestamps gives one \"[m:ss] ...\" line per ~30 s, for citing or linking moments (https://youtu.be/ID?t=SECONDS). Does not need a SerpApi key.",
       inputSchema: z.object({
         url: videoUrl,
         lang: z.string().min(2).default("en").describe("Caption language code: en, ko, ja, es, ..."),
-        includeTimestamps: z.boolean().default(false).describe("Also return segments with start time and duration in seconds"),
+        includeTimestamps: z.boolean().default(false).describe("Prefix each ~30 s line with its [m:ss] start time"),
+        startSec: z.number().min(0).optional().describe("Start of the section to read, in seconds (default: beginning)"),
+        endSec: z.number().positive().optional().describe("End of the section to read, in seconds (default: end of video)"),
+        maxChars: z.number().int().min(1_000).max(200_000).default(20_000).describe("Size of one part; the rest is left for the next call"),
       }),
       outputSchema: TranscriptSchema,
       annotations: READ_ONLY,
+      icons: ICONS,
     },
-    async ({ url, lang, includeTimestamps }, ctx) =>
-      toolResult(await youtube.getTranscript(requireVideoId(url), lang, includeTimestamps, ctx.mcpReq.signal))
+    async ({ url, lang, includeTimestamps, startSec, endSec, maxChars }, ctx) => {
+      if (startSec !== undefined && endSec !== undefined && endSec <= startSec) throw new Error("endSec must be greater than startSec.")
+      const videoId = requireVideoId(url)
+      return toolResult(await youtube.getTranscript(videoId, { lang, timestamps: includeTimestamps, startSec, endSec, maxChars }, ctx.mcpReq.signal))
+    }
   )
 
   server.registerTool(
@@ -39,6 +47,7 @@ export function registerTools(server: McpServer): void {
       inputSchema: z.object({ url: videoUrl }),
       outputSchema: VideoInfoSchema,
       annotations: READ_ONLY,
+      icons: ICONS,
     },
     async ({ url }, ctx) => toolResult(await serpapi.getVideoInfo(requireVideoId(url), ctx.mcpReq.signal))
   )
@@ -57,6 +66,7 @@ export function registerTools(server: McpServer): void {
       }),
       outputSchema: CommentsSchema,
       annotations: READ_ONLY,
+      icons: ICONS,
     },
     async ({ url, limit, sort, pageToken }, ctx) => {
       if (!url && !pageToken) throw new Error("Pass url for the first page, or pageToken for a later page.")
@@ -73,6 +83,7 @@ export function registerTools(server: McpServer): void {
       inputSchema: z.object({ pageToken: z.string().min(1).describe("repliesToken of a comment (or nextPageToken of a previous replies page)") }),
       outputSchema: RepliesSchema,
       annotations: READ_ONLY,
+      icons: ICONS,
     },
     async ({ pageToken }, ctx) => toolResult(await serpapi.getReplies(pageToken, ctx.mcpReq.signal))
   )
@@ -92,6 +103,7 @@ export function registerTools(server: McpServer): void {
       }),
       outputSchema: SearchSchema,
       annotations: READ_ONLY,
+      icons: ICONS,
     },
     async ({ query, limit, gl, hl, sp, pageToken }, ctx) =>
       toolResult(await serpapi.searchYouTube(query, limit, { gl, hl, sp, pageToken }, ctx.mcpReq.signal))

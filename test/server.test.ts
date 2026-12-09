@@ -46,6 +46,26 @@ describe("youtube-data-mcp", () => {
     }
   })
 
+  it("lists prompts and the transcript resource template, with icons", async () => {
+    const { prompts } = await client.listPrompts()
+    assert.deepEqual(prompts.map((p) => p.name).sort(), ["analyze-comments", "research-topic", "summarize-video"])
+    const p = await client.getPrompt({ name: "analyze-comments", arguments: { url: "https://youtu.be/dQw4w9WgXcQ", pages: "50" } })
+    const body = (p.messages[0].content as { text: string }).text
+    assert.match(body, /youtu\.be\/dQw4w9WgXcQ/)
+    assert.match(body, /10 pages/) // clamped
+    const { resourceTemplates } = await client.listResourceTemplates()
+    assert.equal(resourceTemplates[0]?.uriTemplate, "youtube://transcript/{videoId}/{lang}")
+    const { tools } = await client.listTools()
+    assert.ok(tools.every((t) => t.icons?.[0]?.src.startsWith("data:image/svg+xml")))
+    assert.ok(client.getServerVersion()?.icons?.length)
+  })
+
+  it("rejects an empty transcript range", async () => {
+    const r = await client.callTool({ name: "getTranscript", arguments: { url: "dQw4w9WgXcQ", startSec: 60, endSec: 30 } })
+    assert.equal(r.isError, true)
+    assert.match(text(r), /endSec must be greater/)
+  })
+
   it("rejects an invalid URL as a tool error", async () => {
     const r = await client.callTool({ name: "getTranscript", arguments: { url: "not a video" } })
     assert.equal(r.isError, true)
@@ -73,8 +93,9 @@ describe("youtube-data-mcp", () => {
   it("fetches a real transcript", { skip: !process.env.LIVE }, async () => {
     const r = await client.callTool({ name: "getTranscript", arguments: { url: "https://youtu.be/dQw4w9WgXcQ", includeTimestamps: true } })
     assert.notEqual(r.isError, true, text(r))
-    const s = r.structuredContent as { fullText: string; segments?: unknown[]; videoInfo: { title?: string } }
-    assert.ok(s.fullText.length > 100)
-    assert.ok((s.segments?.length ?? 0) > 10)
+    const s = r.structuredContent as { text: string; totalSec: number; videoInfo: { title?: string } }
+    assert.ok(s.text.length > 100)
+    assert.match(s.text, /^\[0:\d\d\] /)
+    assert.ok(s.totalSec > 60)
   })
 })

@@ -1,6 +1,7 @@
 import { getSubtitles, getVideoDetails, type Subtitle } from "youtube-caption-extractor"
 import { config } from "../config/index.js"
 import type { Transcript, VideoMeta } from "../types/index.js"
+import { TtlCache } from "../utils/cache.js"
 
 const NO_TITLE = "No title found" // placeholder youtube-caption-extractor returns instead of undefined
 
@@ -48,13 +49,36 @@ async function fetchVideoMeta(videoId: string, f: typeof fetch): Promise<Omit<Vi
   }
 }
 
-export async function getTranscript(
-  videoId: string,
-  lang = "en",
-  includeTimestamps = false,
-  signal?: AbortSignal
-): Promise<Transcript> {
-  // One deadline for the whole tool call (not per request), combined with client cancellation.
+/** One caption with numeric times (seconds). */
+export interface Caption {
+  start: number
+  dur: number
+  text: string
+}
+
+interface Captions {
+  meta: Omit<VideoMeta, "id">
+  captions: Caption[]
+}
+
+// Paging through a long transcript re-reads the same captions: fetch them once per TTL.
+const captionCache = new TtlCache<Captions>(config.cacheTtlMs, 50)
+
+export function toCaptions(subtitles: Subtitle[]): Caption[] {
+  return subtitles.flatMap((s) => {
+    const text = s.text.replace(/\s+/g, " ").trim()
+    const start = Number(s.start)
+    const dur = Number(s.dur)
+    return text && Number.isFinite(start) ? [{ start, dur: Number.isFinite(dur) ? dur : 0, text }] : []
+  })
+}
+
+export function fetchCaptions(videoId: string, lang: string, signal?: AbortSignal): Promise<Captions> {
+  return captionCache.getOrLoad(`${videoId}|${lang}`, () => loadCaptions(videoId, lang, signal))
+}
+
+async function loadCaptions(videoId: string, lang: string, signal?: AbortSignal): Promise<Captions> {
+  // One deadline for the whole load (not per request), combined with client cancellation.
   const timeout = AbortSignal.timeout(config.requestTimeoutMs)
   const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout
   const f: typeof fetch = (input, init) => fetch(input, { ...init, signal: deadline })
@@ -79,7 +103,8 @@ export async function getTranscript(
     }
   }
 
-  if (subtitles.length === 0) {
+  const captions = toCaptions(subtitles)
+  if (captions.length === 0) {
     signal?.throwIfAborted()
     if (timeout.aborted) throw new Error(`Timed out after ${config.requestTimeoutMs} ms fetching the transcript for ${videoId}.`)
     const why = firstError instanceof Error ? ` (${firstError.message})` : ""
@@ -87,12 +112,88 @@ export async function getTranscript(
   }
 
   const meta = await metaPromise
+  return { meta: { ...meta, title: realTitle(title) ?? realTitle(meta.title) }, captions }
+}
+
+/** "1:05" or "1:02:05". */
+export function clock(sec: number): string {
+  const s = Math.floor(sec)
+  const [h, m, r] = [Math.floor(s / 3600), Math.floor((s % 3600) / 60), s % 60]
+  const pad = (n: number) => String(n).padStart(2, "0")
+  return h ? `${h}:${pad(m)}:${pad(r)}` : `${m}:${pad(r)}`
+}
+
+const LINE_SECONDS = 30 // timestamped mode: one "[m:ss] ..." line per ~30 s of speech
+
+export interface SliceOptions {
+  timestamps: boolean
+  startSec?: number
+  endSec?: number
+  maxChars: number
+}
+
+export interface Slice {
+  text: string
+  startSec: number
+  endSec: number
+  nextStartSec?: number
+}
+
+/**
+ * The part of a transcript that starts at startSec, ends before endSec and fits in maxChars,
+ * cut on caption (or line) boundaries. nextStartSec is where the following part begins.
+ */
+export function sliceTranscript(captions: Caption[], opts: SliceOptions): Slice {
+  const from = opts.startSec ?? 0
+  const picked = captions.filter((c) => c.start >= from && (opts.endSec === undefined || c.start < opts.endSec))
+  if (picked.length === 0) {
+    const last = captions.at(-1)
+    const total = last ? Math.ceil(last.start + last.dur) : 0
+    throw new Error(`No captions in that time range. This transcript runs from 0 to ${total} s (${clock(total)}).`)
+  }
+
+  // Units are what a part is cut on: single captions, or ~30 s lines in timestamped mode.
+  const units: Array<{ start: number; end: number; text: string }> = []
+  for (const c of picked) {
+    const unit = units.at(-1)
+    if (opts.timestamps && unit && c.start - unit.start < LINE_SECONDS) {
+      unit.text += ` ${c.text}`
+      unit.end = Math.max(unit.end, c.start + c.dur)
+    } else {
+      units.push({ start: c.start, end: c.start + c.dur, text: c.text })
+    }
+  }
+
+  const sep = opts.timestamps ? "\n" : " "
+  const render = (u: (typeof units)[number]) => (opts.timestamps ? `[${clock(u.start)}] ${u.text}` : u.text)
+  let text = ""
+  let i = 0
+  for (; i < units.length; i++) {
+    const piece = (i ? sep : "") + render(units[i])
+    if (i > 0 && text.length + piece.length > opts.maxChars) break
+    text += piece
+  }
+  const included = units.slice(0, i)
   return {
-    videoInfo: { id: videoId, ...meta, title: realTitle(title) ?? realTitle(meta.title) },
-    language: lang,
-    fullText: subtitles.map((s) => s.text).join(" ").replace(/\s+/g, " ").trim(),
-    segments: includeTimestamps
-      ? subtitles.map((s) => ({ start: String(s.start), duration: String(s.dur), text: s.text }))
-      : undefined,
+    text,
+    startSec: Math.floor(included[0].start),
+    endSec: Math.ceil(Math.max(...included.map((u) => u.end))),
+    nextStartSec: i < units.length ? units[i].start : undefined,
+  }
+}
+
+export interface TranscriptOptions extends SliceOptions {
+  lang: string
+}
+
+export async function getTranscript(videoId: string, opts: TranscriptOptions, signal?: AbortSignal): Promise<Transcript> {
+  const { meta, captions } = await fetchCaptions(videoId, opts.lang, signal)
+  const last = captions[captions.length - 1]
+  const part = sliceTranscript(captions, opts)
+  return {
+    videoInfo: { id: videoId, ...meta },
+    language: opts.lang,
+    ...part,
+    totalSec: Math.ceil(last.start + last.dur),
   }
 }

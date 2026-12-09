@@ -12,17 +12,14 @@ export const VideoMetaSchema = z.object({
   viewCount: z.string().optional(),
 })
 
-export const TranscriptSegmentSchema = z.object({
-  start: z.string().describe("Start time in seconds"),
-  duration: z.string().describe("Duration in seconds"),
-  text: z.string(),
-})
-
 export const TranscriptSchema = z.object({
   videoInfo: VideoMetaSchema,
   language: z.string(),
-  fullText: z.string(),
-  segments: z.array(TranscriptSegmentSchema).optional().describe("Present when includeTimestamps is true"),
+  text: z.string().describe("Transcript of this part: plain text, or one \"[m:ss] ...\" line per ~30 s with includeTimestamps"),
+  startSec: z.number().describe("Where this part starts, in seconds"),
+  endSec: z.number().describe("Where this part ends, in seconds"),
+  totalSec: z.number().describe("Length of the whole transcript, in seconds"),
+  nextStartSec: z.number().optional().describe("Present when more follows: pass as startSec (with the same endSec) for the next part"),
 })
 
 export const SortingTokenSchema = z.object({ title: z.string(), token: z.string() })

@@ -46,6 +46,8 @@ export const config = {
   serpApiKey: process.env.SERPAPI_KEY || "",
   serpApiBaseUrl: "https://serpapi.com/search.json",
   requestTimeoutMs: positiveInt("REQUEST_TIMEOUT_MS", process.env.REQUEST_TIMEOUT_MS, 30_000),
+  // "0" turns the cache off; anything else that is not a positive integer keeps the default.
+  cacheTtlMs: process.env.CACHE_TTL_MS?.trim() === "0" ? 0 : positiveInt("CACHE_TTL_MS", process.env.CACHE_TTL_MS, 600_000),
   server: { name: pkg.name, version: pkg.version },
   http: {
     port: positiveInt("PORT", process.env.PORT, 3000),

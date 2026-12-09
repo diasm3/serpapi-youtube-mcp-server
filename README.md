@@ -12,15 +12,36 @@ Built on the MCP TypeScript SDK v2 (spec **2026-07-28**). Clients that still spe
 
 | Tool | What it returns | SerpApi key |
 |------|-----------------|-------------|
-| `getTranscript` | Full transcript text, optional timestamped segments, basic video info | not needed |
+| `getTranscript` | Transcript text (optionally one `[m:ss]` line per ~30 s), in parts for long videos, or one time range | not needed |
 | `getVideoInfo` | Title, views, publish date, channel, comment count, comment paging tokens | needed |
 | `getComments` | One page of comments (relevance or newest), `nextPageToken`, per-comment `repliesToken` | needed |
 | `getCommentReplies` | Replies to one comment | needed |
-| `searchYoutube` | Video, channel and playlist results with paging | needed |
+| `searchYoutube` | Compact video, channel and playlist results with paging | needed |
 
 Every tool is read-only (`readOnlyHint`), declares an `outputSchema`, and returns `structuredContent`
 alongside a JSON text block, so clients can use typed results. Bad arguments and upstream failures come
 back as `isError` results with a message the model can act on.
+
+Long transcripts come in parts of about `maxChars` (default 20,000): when a result has `nextStartSec`,
+call again with `startSec` set to it. `startSec` / `endSec` also read a single section.
+
+Identical calls within `CACHE_TTL_MS` (default 10 minutes) are answered from memory, so repeating a
+search or paging through a transcript costs no SerpApi credit and no extra download.
+
+## Prompts
+
+Ready-made workflows. In Claude Code they are slash commands, e.g. `/mcp__youtube-data__summarize-video`.
+
+| Prompt | Arguments | What it does |
+|--------|-----------|--------------|
+| `summarize-video` | `url`, `language?`, `captionLang?` | Reads the whole transcript; overview, key points with timestamp links |
+| `analyze-comments` | `url`, `pages?` (1-10, default 3), `language?` | Themes, sentiment, praise, complaints and requests, with quotes |
+| `research-topic` | `topic`, `videos?` (1-8, default 4), `region?`, `language?` | Searches, reads several transcripts, compares what they say |
+
+## Resources
+
+`youtube://transcript/{videoId}/{lang}` — a whole transcript as timestamped text, to attach as context
+(e.g. `youtube://transcript/dQw4w9WgXcQ/en`). Language codes autocomplete.
 
 ## Quick start
 
@@ -64,6 +85,7 @@ SERPAPI_KEY=your_key npx -y youtube-data-mcp --http      # or MCP_TRANSPORT=http
 | `ALLOWED_HOSTS` | — | Comma-separated hostnames to accept when binding to `0.0.0.0` (set this for remote deployments) |
 | `ALLOWED_ORIGINS` | — | Comma-separated hostnames of browser origins to accept (`app.example.com`; a full `https://app.example.com` is reduced to its hostname) |
 | `REQUEST_TIMEOUT_MS` | `30000` | Deadline for one tool call's requests to YouTube / SerpApi (positive integer, milliseconds) |
+| `CACHE_TTL_MS` | `600000` | How long SerpApi results and transcripts are reused, in milliseconds; `0` turns the cache off (stdio too) |
 
 The server does not authenticate callers. Put it behind your own auth or a private network before
 exposing it, since every call spends your SerpApi quota.
@@ -84,15 +106,34 @@ A `.env` file in the working directory is loaded automatically (`SERPAPI_KEY=...
 src/
 ├── index.ts          # Entry: serveStdio (default) or createMcpHandler + Express (--http)
 ├── server.ts         # McpServer factory
+├── icons.ts          # Inline SVG icon for the server, tools, prompts and resource
 ├── tools/            # registerTool definitions (input/output schemas, annotations)
+├── prompts/          # registerPrompt workflows (summarize, comments, research)
+├── resources/        # youtube://transcript/{videoId}/{lang} resource template
 ├── services/
 │   ├── serpapi.ts    # SerpApi calls
 │   └── youtube.ts    # Transcript extraction (youtube-caption-extractor)
 ├── types/            # Zod output schemas → TypeScript types
-└── utils/
+└── utils/            # helpers, TTL cache
 test/                 # node:test + @modelcontextprotocol/client
 server.json           # MCP Registry metadata
 ```
+
+## What's new in v3.2
+
+- `getTranscript` returns `text` in parts (`maxChars`, `nextStartSec`) and reads time ranges (`startSec`, `endSec`).
+  Timestamped mode is one `[m:ss]` line per ~30 s instead of per-caption objects: a 26-minute video drops from
+  96 KB to 30 KB, served as two parts.
+  Breaking: `fullText` and `segments` are replaced by `text`, `startSec`, `endSec`, `totalSec`, `nextStartSec`.
+- Prompts: `summarize-video`, `analyze-comments`, `research-topic`
+- Resource template `youtube://transcript/{videoId}/{lang}`
+- In-memory cache for SerpApi results and transcripts (`CACHE_TTL_MS`)
+- Icons for the server, tools, prompts and resource; cache hints on list results (spec 2026-07-28)
+
+## What's new in v3.1
+
+- `searchYoutube` returns compact `videos`, `channels`, `playlists` and `nextPageToken` (about 75% smaller);
+  all tool text output is compact JSON
 
 ## What's new in v3.0
 
