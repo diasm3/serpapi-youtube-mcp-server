@@ -44,7 +44,69 @@ describe("serpapi", () => {
   it("returns an empty result when SerpApi says there are no results", async () => {
     mockFetch(200, { error: "YouTube hasn't returned any results for this query." })
     const r = await serpapi.searchYouTube("zzzz", 10, {})
-    assert.deepEqual(r.videoResults, [])
+    assert.deepEqual(r, { videos: [], channels: undefined, playlists: undefined, nextPageToken: undefined })
+  })
+  it("trims search results to the fields a model needs", async () => {
+    const thumb = { static: "https://i.ytimg.com/a.jpg", rich: "https://i.ytimg.com/a.webp" }
+    mockFetch(200, {
+      search_metadata: { id: "x", json_endpoint: "https://serpapi.com/searches/x.json", total_time_taken: 3.1 },
+      search_parameters: { engine: "youtube", search_query: "mcp" },
+      ads_results: [{ position_on_page: 1, title: "Ad" }],
+      video_results: [
+        {
+          position_on_page: 2,
+          title: "What is MCP?",
+          link: "https://www.youtube.com/watch?v=eur8dUO9mvE",
+          serpapi_link: "https://serpapi.com/search.json?engine=youtube_video&v=eur8dUO9mvE",
+          video_id: "eur8dUO9mvE",
+          channel: { name: "IBM Technology", channel_id: "UC1", link: "https://www.youtube.com/@IBMTechnology", verified: true, thumbnail: "t" },
+          published_date: "1 year ago",
+          views: 856137,
+          length: "3:46",
+          description: "Dive into MCP",
+          extensions: ["CC", 4],
+          thumbnail: thumb,
+          chapters: [
+            { title: "Intro", thumbnail: "t", time_start: 0 },
+            { title: "No start", thumbnail: "t" },
+          ],
+        },
+        { position_on_page: 5, title: "Live now", video_id: "abcdefghijk", views: "12", extensions: [], chapters: [] },
+        { position_on_page: 6, title: "No id" },
+        { position_on_page: 7, title: "Over the limit", video_id: "zzzzzzzzzzz" },
+      ],
+      channel_results: [
+        { title: "IBM Technology", channel_id: "UC1", link: "https://www.youtube.com/@IBMTechnology", handle: "@IBMTechnology", subscribers: 1870000, verified: true, thumbnail: "t" },
+      ],
+      playlist_results: [
+        { title: "MCP course", link: "https://www.youtube.com/playlist?list=PL1", channel: { name: "CampusX" }, video_count: 8, videos: [{ title: "Ep 1" }], thumbnail: "t" },
+      ],
+      shorts_results: [{ position_on_page: 9, shorts: [] }],
+      pagination: { current: "https://www.youtube.com/results?search_query=mcp", next: "https://www.youtube.com/results?sp=NEXT", next_page_token: "NEXT" },
+    })
+    const r = await serpapi.searchYouTube("mcp", 2, {})
+    assert.deepEqual(JSON.parse(JSON.stringify(r)), {
+      videos: [
+        {
+          videoId: "eur8dUO9mvE",
+          title: "What is MCP?",
+          url: "https://www.youtube.com/watch?v=eur8dUO9mvE",
+          channelName: "IBM Technology",
+          published: "1 year ago",
+          views: 856137,
+          length: "3:46",
+          description: "Dive into MCP",
+          badges: ["CC", "4"],
+          chapters: [{ title: "Intro", start: 0 }],
+        },
+        { videoId: "abcdefghijk", title: "Live now", url: "https://www.youtube.com/watch?v=abcdefghijk", views: 12 },
+      ],
+      channels: [
+        { name: "IBM Technology", channelId: "UC1", handle: "@IBMTechnology", url: "https://www.youtube.com/@IBMTechnology", subscribers: 1870000 },
+      ],
+      playlists: [{ title: "MCP course", url: "https://www.youtube.com/playlist?list=PL1", channelName: "CampusX", videoCount: 8 }],
+      nextPageToken: "NEXT",
+    })
   })
   it("still throws real errors, without the key", async () => {
     mockFetch(401, { error: "Invalid API key." })

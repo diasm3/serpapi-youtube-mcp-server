@@ -24,7 +24,8 @@ export function requireVideoId(urlOrId: string): string {
 /** Text + structured result. The SDK validates `structuredContent` against the tool's outputSchema. */
 export function toolResult<T extends Record<string, unknown>>(output: T) {
   return {
-    content: [{ type: "text" as const, text: JSON.stringify(output, null, 2) }],
+    // Compact: indentation costs the model tokens and adds nothing for it.
+    content: [{ type: "text" as const, text: JSON.stringify(output) }],
     structuredContent: output,
   }
 }

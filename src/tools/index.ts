@@ -81,14 +81,14 @@ export function registerTools(server: McpServer): void {
     "searchYoutube",
     {
       title: "Search YouTube",
-      description: "Search YouTube via SerpApi for videos, channels and playlists. Use pagination.nextPageToken as pageToken for more results. A limit below the page size drops the rest of that page; the token always starts at the following page.",
+      description: "Search YouTube via SerpApi for videos, channels and playlists, in YouTube's ranking order. Pass the returned nextPageToken as pageToken for more results. A limit below the page size drops the rest of that page; the token always starts at the following page.",
       inputSchema: z.object({
         query: z.string().min(1).describe("Search query"),
         limit: z.number().int().min(1).max(50).default(10).describe("Truncate this page to at most this many video results"),
         gl: z.string().optional().describe("Country code: us, kr, jp, ..."),
         hl: z.string().optional().describe("Interface language: en, ko, ja, ..."),
         sp: z.string().optional().describe("YouTube filter parameter (upload date, duration, type, ...)"),
-        pageToken: z.string().optional().describe("pagination.nextPageToken from a previous search"),
+        pageToken: z.string().optional().describe("nextPageToken from a previous search"),
       }),
       outputSchema: SearchSchema,
       annotations: READ_ONLY,

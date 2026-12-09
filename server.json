@@ -8,13 +8,13 @@
     "source": "github"
   },
   "websiteUrl": "https://github.com/diasm3/serpapi-youtube-mcp-server",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "youtube-data-mcp",
-      "version": "3.0.0",
+      "version": "3.1.0",
       "transport": { "type": "stdio" },
       "environmentVariables": [
         {

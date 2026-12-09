@@ -66,21 +66,42 @@ export const RepliesSchema = z.object({
   nextPageToken: z.string().optional(),
 })
 
-const Rec = z.record(z.string(), z.unknown())
+// Search results keep only what a model needs to pick and open a result: no thumbnails,
+// no SerpApi bookkeeping. Array order is YouTube's ranking.
+export const SearchVideoSchema = z.object({
+  videoId: z.string(),
+  title: z.string(),
+  url: z.string(),
+  channelName: z.string().optional(),
+  published: z.string().optional().describe("Relative, in the hl language: \"2 years ago\""),
+  views: z.number().optional(),
+  length: z.string().optional().describe("\"3:46\"; absent for live streams"),
+  description: z.string().optional().describe("Snippet, truncated by YouTube"),
+  badges: z.array(z.string()).optional().describe("\"CC\", \"4K\", \"New\", ..."),
+  chapters: z.array(z.object({ title: z.string(), start: z.number().describe("Seconds") })).optional(),
+})
+
+export const SearchChannelSchema = z.object({
+  name: z.string(),
+  channelId: z.string().optional(),
+  handle: z.string().optional(),
+  url: z.string().optional(),
+  subscribers: z.number().optional(),
+  description: z.string().optional(),
+})
+
+export const SearchPlaylistSchema = z.object({
+  title: z.string(),
+  url: z.string(),
+  channelName: z.string().optional(),
+  videoCount: z.number().optional(),
+})
 
 export const SearchSchema = z.object({
-  searchMetadata: Rec.optional(),
-  searchParameters: Rec.optional(),
-  videoResults: z.array(Rec),
-  channelResults: z.array(Rec).optional(),
-  playlistResults: z.array(Rec).optional(),
-  pagination: z
-    .object({
-      current: z.number().optional(),
-      next: z.string().optional(),
-      nextPageToken: z.string().optional().describe("Pass back as pageToken for the next page"),
-    })
-    .optional(),
+  videos: z.array(SearchVideoSchema),
+  channels: z.array(SearchChannelSchema).optional(),
+  playlists: z.array(SearchPlaylistSchema).optional(),
+  nextPageToken: z.string().optional().describe("Pass back as pageToken for the next page"),
 })
 
 export type VideoMeta = z.infer<typeof VideoMetaSchema>
@@ -91,3 +112,6 @@ export type Reply = z.infer<typeof ReplySchema>
 export type Comments = z.infer<typeof CommentsSchema>
 export type Replies = z.infer<typeof RepliesSchema>
 export type Search = z.infer<typeof SearchSchema>
+export type SearchVideo = z.infer<typeof SearchVideoSchema>
+export type SearchChannel = z.infer<typeof SearchChannelSchema>
+export type SearchPlaylist = z.infer<typeof SearchPlaylistSchema>

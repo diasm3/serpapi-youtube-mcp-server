@@ -1,5 +1,5 @@
 import { config } from "../config/index.js"
-import type { Comment, Comments, Replies, Reply, Search, VideoInfo } from "../types/index.js"
+import type { Comment, Comments, Replies, Reply, Search, SearchChannel, SearchPlaylist, SearchVideo, VideoInfo } from "../types/index.js"
 import { num, rec, recs, str } from "../utils/helpers.js"
 
 async function fetchFromSerpApi(params: Record<string, string>, signal?: AbortSignal): Promise<Record<string, unknown>> {
@@ -107,20 +107,60 @@ export async function searchYouTube(
   if (sp) params.sp = sp
 
   const data = await fetchFromSerpApi(params, signal)
-  const pagination = rec(data.pagination)
+  const videos = (recs(data.video_results) ?? []).flatMap((v) => toSearchVideo(v) ?? []).slice(0, limit)
+  const channels = (recs(data.channel_results) ?? []).flatMap((c) => toSearchChannel(c) ?? [])
+  const playlists = (recs(data.playlist_results) ?? []).flatMap((p) => toSearchPlaylist(p) ?? [])
 
   return {
-    searchMetadata: rec(data.search_metadata),
-    searchParameters: rec(data.search_parameters),
-    videoResults: (recs(data.video_results) ?? []).slice(0, limit),
-    channelResults: recs(data.channel_results),
-    playlistResults: recs(data.playlist_results),
-    pagination: pagination
-      ? {
-          current: num(pagination.current),
-          next: str(pagination.next),
-          nextPageToken: str(pagination.next_page_token),
-        }
-      : undefined,
+    videos,
+    channels: channels.length ? channels : undefined,
+    playlists: playlists.length ? playlists : undefined,
+    nextPageToken: str(rec(data.pagination)?.next_page_token),
   }
+}
+
+const nonEmpty = <T>(a: T[] | undefined): T[] | undefined => (a?.length ? a : undefined)
+
+function toSearchVideo(v: Record<string, unknown>): SearchVideo | undefined {
+  const videoId = str(v.video_id)
+  const title = str(v.title)
+  if (!videoId || !title) return undefined
+  return {
+    videoId,
+    title,
+    url: str(v.link) ?? `https://www.youtube.com/watch?v=${videoId}`,
+    channelName: str(rec(v.channel)?.name),
+    published: str(v.published_date),
+    views: num(v.views),
+    length: str(v.length),
+    description: str(v.description),
+    badges: nonEmpty(Array.isArray(v.extensions) ? v.extensions.flatMap((e) => str(e) ?? []) : undefined),
+    chapters: nonEmpty(
+      recs(v.chapters)?.flatMap((c) => {
+        const t = str(c.title)
+        const start = num(c.time_start)
+        return t && start !== undefined ? [{ title: t, start }] : []
+      })
+    ),
+  }
+}
+
+function toSearchChannel(c: Record<string, unknown>): SearchChannel | undefined {
+  const name = str(c.title)
+  if (!name) return undefined
+  return {
+    name,
+    channelId: str(c.channel_id),
+    handle: str(c.handle),
+    url: str(c.link),
+    subscribers: num(c.subscribers),
+    description: str(c.description),
+  }
+}
+
+function toSearchPlaylist(p: Record<string, unknown>): SearchPlaylist | undefined {
+  const title = str(p.title)
+  const url = str(p.link)
+  if (!title || !url) return undefined
+  return { title, url, channelName: str(rec(p.channel)?.name), videoCount: num(p.video_count) }
 }
