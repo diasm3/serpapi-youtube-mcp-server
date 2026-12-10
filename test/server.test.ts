@@ -8,6 +8,7 @@ import { createMcpHandler } from "@modelcontextprotocol/server"
 
 // Offline by default. LIVE=1 also fetches a real transcript from YouTube.
 process.env.SERPAPI_KEY = ""
+process.env.YOUTUBE_API_KEY = ""
 process.env.XDG_CONFIG_HOME = mkdtempSync(join(tmpdir(), "ytmcp-")) // ignore a key saved by `setup` on this machine
 const { createServer } = await import("../src/server.js")
 const { getVideoId } = await import("../src/utils/helpers.js")
@@ -82,10 +83,10 @@ describe("youtube-data-mcp", () => {
     assert.match(text(r), /limit/)
   })
 
-  it("explains a missing SERPAPI_KEY", async () => {
+  it("explains a missing API key", async () => {
     const r = await client.callTool({ name: "getVideoInfo", arguments: { url: "dQw4w9WgXcQ" } })
     assert.equal(r.isError, true)
-    assert.match(text(r), /SERPAPI_KEY is not set/)
+    assert.match(text(r), /No API key is set.*YOUTUBE_API_KEY or SERPAPI_KEY/)
   })
 
   it("asks for url or pageToken", async () => {

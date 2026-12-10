@@ -8,6 +8,7 @@ import { afterEach, describe, it } from "node:test"
 
 // SerpApi calls are mocked: no network, no real key.
 process.env.SERPAPI_KEY = "test-key"
+process.env.YOUTUBE_API_KEY = "yt-test-key"
 // Never read or write the real saved key from tests.
 process.env.XDG_CONFIG_HOME = mkdtempSync(join(tmpdir(), "ytmcp-"))
 process.env.CACHE_TTL_MS = "0" // each test mocks its own SerpApi answer
@@ -16,7 +17,9 @@ const serpapi = await import("../src/services/serpapi.js")
 const { clock, parseWatchPage, realTitle, sliceTranscript, toCaptions } = await import("../src/services/youtube.js")
 const { TtlCache } = await import("../src/utils/cache.js")
 const { keyFilePath, loadSavedKey, saveKey } = await import("../src/config/keyfile.js")
-const { checkKey } = await import("../src/setup/index.js")
+const { checkKey, checkYouTubeKey, guessProvider } = await import("../src/setup/index.js")
+const ytapi = await import("../src/services/ytapi.js")
+const data = await import("../src/services/data.js")
 
 const realFetch = globalThis.fetch
 afterEach(() => {
@@ -151,8 +154,13 @@ describe("setup", () => {
     assert.ok(file.startsWith(process.env.XDG_CONFIG_HOME!))
     assert.equal(loadSavedKey(), "abc123")
     if (process.platform !== "win32") assert.equal(statSync(file).mode & 0o777, 0o600)
+    saveKey("AIzaYT", "youtubeApiKey") // the other provider's key is kept
+    assert.equal(loadSavedKey(), "abc123")
+    assert.equal(loadSavedKey("youtubeApiKey"), "AIzaYT")
+    if (process.platform !== "win32") assert.equal(statSync(file).mode & 0o777, 0o600)
     writeFileSync(file, "not json")
     assert.equal(loadSavedKey(), undefined)
+    assert.equal(loadSavedKey("youtubeApiKey"), undefined)
   })
   it("checks a key with the Account API without leaking it", async () => {
     let calls = mockFetch(200, { plan_name: "Free Plan", total_searches_left: 97, account_email: "x@example.com" })
@@ -172,7 +180,7 @@ describe("setup", () => {
     const run = (args: string[], input = "") =>
       new Promise<{ code: number | null; out: string }>((ok) => {
         const child = spawn(process.execPath, ["--import", "tsx", "src/index.ts", ...args], {
-          env: { ...process.env, SERPAPI_KEY: "", XDG_CONFIG_HOME: mkdtempSync(join(tmpdir(), "ytmcp-")) },
+          env: { ...process.env, SERPAPI_KEY: "", YOUTUBE_API_KEY: "", XDG_CONFIG_HOME: mkdtempSync(join(tmpdir(), "ytmcp-")) },
           stdio: ["pipe", "pipe", "pipe"],
         })
         let out = ""
@@ -183,13 +191,18 @@ describe("setup", () => {
       })
     const status = await run(["status"])
     assert.equal(status.code, 1)
-    assert.match(status.out, /No SerpApi key/)
+    assert.match(status.out, /YouTube Data API: no key/)
+    assert.match(status.out, /SerpApi: no key/)
+    assert.match(status.out, /No API key\. Run/)
     const setup = await run(["setup"])
     assert.equal(setup.code, 1)
     assert.match(setup.out, /No key on stdin/)
     const help = await run(["--help"])
     assert.equal(help.code, 0)
-    assert.match(help.out, /setup +Save and check a SerpApi key/)
+    assert.match(help.out, /setup \[youtube\|serpapi\]/)
+    const unknown = await run(["setup", "bing"])
+    assert.equal(unknown.code, 1)
+    assert.match(unknown.out, /Unknown provider "bing"/)
   })
 })
 
@@ -292,5 +305,139 @@ describe("http startup", () => {
     assert.equal(code, 1, stderr)
     assert.match(stderr, /Failed to listen/)
     assert.doesNotMatch(stderr, /on http:\/\//)
+  })
+})
+
+describe("youtube data api", () => {
+  type Call = { url: URL; key: string | null }
+  /** Answers each request with the next body ([status, body]); records the URL and the key header. */
+  function mockSequence(...answers: [number, unknown][]): Call[] {
+    const calls: Call[] = []
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: new URL(String(input)), key: new Headers(init?.headers).get("x-goog-api-key") })
+      const [status, body] = answers[Math.min(calls.length - 1, answers.length - 1)]
+      return new Response(JSON.stringify(body), { status })
+    }) as typeof fetch
+    return calls
+  }
+  const quota = { error: { code: 403, message: "The request cannot be completed because you have exceeded your <a href=\"/youtube/v3/getting-started#quota\">quota</a>.", errors: [{ reason: "quotaExceeded" }] } }
+
+  it("reads video info and sends the key in a header, never in the URL", async () => {
+    const calls = mockSequence([200, { items: [{ id: "dQw4w9WgXcQ", snippet: { title: "T & J", channelTitle: "Ch", publishedAt: "2009-10-25T06:57:33Z" }, statistics: { viewCount: "1500000000", commentCount: "2300000" } }] }])
+    assert.deepEqual(await ytapi.getVideoInfo("dQw4w9WgXcQ"), {
+      videoId: "dQw4w9WgXcQ",
+      title: "T & J",
+      viewCount: "1500000000",
+      publishDate: "2009-10-25T06:57:33Z",
+      channelName: "Ch",
+      commentCount: 2300000,
+    })
+    assert.equal(calls[0].url.pathname, "/youtube/v3/videos")
+    assert.equal(calls[0].key, "yt-test-key")
+    assert.ok(!calls[0].url.href.includes("yt-test-key"))
+    mockSequence([200, { items: [] }])
+    await assert.rejects(ytapi.getVideoInfo("aaaaaaaaaaa"), /Video not found/)
+  })
+
+  it("pages comments with tokens that remember the video and the sort order", async () => {
+    const thread = (id: string, replies: number) => ({
+      id,
+      snippet: { totalReplyCount: replies, topLevelComment: { id, snippet: { authorDisplayName: "@a", textDisplay: "hi", publishedAt: "2026-01-02T03:04:05Z", likeCount: 7 } } },
+    })
+    let calls = mockSequence([200, { items: [thread("c1", 2), thread("c2", 0)], nextPageToken: "P2" }])
+    const first = await ytapi.getComments("dQw4w9WgXcQ", 5, "time")
+    assert.equal(calls[0].url.pathname, "/youtube/v3/commentThreads")
+    assert.equal(calls[0].url.searchParams.get("order"), "time")
+    assert.equal(calls[0].url.searchParams.get("maxResults"), "5")
+    assert.equal(first.videoId, "dQw4w9WgXcQ")
+    assert.equal(first.commentCount, 2)
+    assert.deepEqual({ ...first.comments[0], repliesToken: undefined }, { commentId: "c1", author: "@a", text: "hi", time: "2026-01-02T03:04:05Z", likes: 7, replies: 2, repliesToken: undefined })
+    assert.ok(ytapi.isYtToken(first.comments[0].repliesToken))
+    assert.equal(first.comments[1].repliesToken, undefined)
+    assert.ok(ytapi.isYtToken(first.nextPageToken))
+
+    calls = mockSequence([200, { items: [thread("c3", 0)] }])
+    const second = await ytapi.getComments(undefined, 5, "relevance", first.nextPageToken) // no url on later pages
+    const q = calls[0].url.searchParams
+    assert.deepEqual([q.get("videoId"), q.get("order"), q.get("pageToken")], ["dQw4w9WgXcQ", "time", "P2"])
+    assert.equal(second.nextPageToken, undefined)
+
+    calls = mockSequence([200, { items: [{ id: "c1.r1", snippet: { authorDisplayName: "@b", textDisplay: "re", publishedAt: "2026-01-03T00:00:00Z", likeCount: 0 } }], nextPageToken: "R2" }])
+    const replies = await ytapi.getReplies(first.comments[0].repliesToken!)
+    assert.equal(calls[0].url.pathname, "/youtube/v3/comments")
+    assert.equal(calls[0].url.searchParams.get("parentId"), "c1")
+    assert.deepEqual(replies.replies, [{ commentId: "c1.r1", author: "@b", text: "re", time: "2026-01-03T00:00:00Z", likes: 0 }])
+    assert.equal(replies.parentCommentId, "c1")
+    assert.ok(ytapi.isYtToken(replies.nextPageToken))
+
+    await assert.rejects(ytapi.getReplies(first.nextPageToken!), /not a replies token/)
+    await assert.rejects(ytapi.getComments(undefined, 5, "time", "yt:%%%"), /Invalid pageToken/)
+    mockSequence([403, { error: { message: "disabled comments", errors: [{ reason: "commentsDisabled" }] } }])
+    await assert.rejects(ytapi.getComments("dQw4w9WgXcQ", 5, "time"), /Comments are turned off/)
+  })
+
+  it("searches, unescapes titles and adds views and length", async () => {
+    const calls = mockSequence(
+      [200, {
+        nextPageToken: "S2",
+        items: [
+          { id: { kind: "youtube#video", videoId: "aaaaaaaaaaa" }, snippet: { title: "Tom &amp; Jerry &#39;best&#39;", channelTitle: "WB", publishedAt: "2024-05-01T00:00:00Z", description: "d" } },
+          { id: { kind: "youtube#channel", channelId: "UC123" }, snippet: { title: "WB Kids" } },
+          { id: { kind: "youtube#playlist", playlistId: "PL1" }, snippet: { title: "Classics", channelTitle: "WB" } },
+        ],
+      }],
+      [200, { items: [{ id: "aaaaaaaaaaa", statistics: { viewCount: "1234" }, contentDetails: { duration: "PT1H2M3S" } }] }]
+    )
+    const r = await ytapi.searchYouTube("tom", 10, { gl: "kr", hl: "ko" })
+    assert.deepEqual(r.videos, [
+      { videoId: "aaaaaaaaaaa", title: "Tom & Jerry 'best'", url: "https://www.youtube.com/watch?v=aaaaaaaaaaa", channelName: "WB", published: "2024-05-01T00:00:00Z", views: 1234, length: "1:02:03", description: "d" },
+    ])
+    assert.deepEqual(r.channels, [{ name: "WB Kids", channelId: "UC123", url: "https://www.youtube.com/channel/UC123", description: undefined }])
+    assert.deepEqual(r.playlists, [{ title: "Classics", url: "https://www.youtube.com/playlist?list=PL1", channelName: "WB" }])
+    assert.equal(r.nextPageToken, "yt:S2")
+    assert.equal(calls[0].url.searchParams.get("regionCode"), "KR")
+    assert.equal(calls[1].url.searchParams.get("id"), "aaaaaaaaaaa")
+    await assert.rejects(ytapi.searchYouTube("tom", 10, { sp: "EgIQAQ" }), /sp filter needs a SerpApi key/)
+    assert.equal(ytapi.isoDuration("PT3M46S"), "3:46")
+    assert.equal(ytapi.isoDuration("PT45S"), "0:45")
+    assert.equal(ytapi.isoDuration("P0D"), undefined)
+  })
+
+  it("explains quota, a disabled API and a bad key without leaking the key", async () => {
+    mockSequence([403, quota])
+    await assert.rejects(ytapi.getVideoInfo("dQw4w9WgXcQ"), (e: Error) => e instanceof ytapi.QuotaError && /quota is used up/.test(e.message))
+    mockSequence([403, { error: { message: "YouTube Data API v3 has not been used in project 123 before or it is disabled.", errors: [{ reason: "accessNotConfigured" }] } }])
+    await assert.rejects(ytapi.getVideoInfo("dQw4w9WgXcQ"), /not enabled.*console\.cloud\.google\.com/)
+    mockSequence([400, { error: { message: "API key not valid. Please pass a valid API key. (AIzaSecret)", errors: [{ reason: "badRequest" }] } }])
+    const bad = await checkYouTubeKey("AIzaSecret")
+    assert.ok(!bad.ok && /API key not valid/.test(bad.message) && !bad.message.includes("AIzaSecret"))
+    mockSequence([200, { items: [{ id: "dQw4w9WgXcQ" }] }])
+    assert.deepEqual(await checkYouTubeKey("AIzaGood"), { ok: true })
+    assert.equal(guessProvider(`AIza${"x".repeat(35)}`), "youtube")
+    assert.equal(guessProvider("0123456789abcdef"), "serpapi")
+  })
+
+  it("routes by key and token, and falls back to SerpApi when the quota is used up", async () => {
+    // Both keys are set in this file: a first call goes to the Data API.
+    let calls = mockSequence([200, { items: [{ id: "dQw4w9WgXcQ", snippet: { title: "A" }, statistics: {} }] }])
+    assert.equal((await data.getVideoInfo("dQw4w9WgXcQ")).title, "A")
+    assert.equal(calls[0].url.hostname, "www.googleapis.com")
+
+    // Quota used up: the same call is answered by SerpApi.
+    calls = mockSequence([403, quota], [200, { title: "From SerpApi", channel: { name: "Ch" } }])
+    assert.equal((await data.getVideoInfo("dQw4w9WgXcQ")).title, "From SerpApi")
+    assert.deepEqual(calls.map((c) => c.url.hostname), ["www.googleapis.com", "serpapi.com"])
+
+    // A SerpApi token stays with SerpApi; the sp filter goes to SerpApi.
+    calls = mockSequence([200, { comments: [], video_id: "dQw4w9WgXcQ" }])
+    await data.getComments(undefined, 100, "relevance", "SERP_TOKEN")
+    assert.equal(calls[0].url.hostname, "serpapi.com")
+    calls = mockSequence([200, { video_results: [] }])
+    await data.searchYouTube("x", 10, { sp: "EgIQAQ", pageToken: "" })
+    assert.equal(calls[0].url.hostname, "serpapi.com")
+
+    // A Data API token on a later page is not retried elsewhere.
+    mockSequence([403, quota])
+    await assert.rejects(data.searchYouTube("x", 10, { pageToken: "yt:S2" }), /quota is used up/)
   })
 })

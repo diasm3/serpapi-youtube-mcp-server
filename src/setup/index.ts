@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from "node:child_process"
-import { keyFilePath, loadSavedKey, saveKey } from "../config/keyfile.js"
+import { keyFilePath, loadSavedKey, saveKey, type KeyName } from "../config/keyfile.js"
+import { ENABLE_URL, requestYouTube } from "../services/ytapi.js"
 
 const KEY_PAGE = "https://serpapi.com/manage-api-key"
 const ACCOUNT_API = "https://serpapi.com/account.json" // free: does not use search credits
@@ -26,6 +27,46 @@ export async function checkKey(key: string): Promise<KeyCheck> {
     return { ok: false, message: `Could not reach SerpApi (${error instanceof Error ? error.message : String(error)})` }
   }
 }
+
+/** Validates a YouTube Data API key with one 1-unit call. Messages never contain the key. */
+export async function checkYouTubeKey(key: string): Promise<KeyCheck> {
+  try {
+    await requestYouTube("videos", { part: "id", id: "dQw4w9WgXcQ" }, key, AbortSignal.timeout(15_000))
+    return { ok: true }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    return { ok: false, message: /^YouTube Data API|quota/i.test(message) ? message : `Could not reach the YouTube Data API (${message})` }
+  }
+}
+
+export type Provider = "youtube" | "serpapi"
+
+const PROVIDERS = {
+  youtube: {
+    label: "YouTube Data API",
+    keyName: "youtubeApiKey" as KeyName,
+    env: "YOUTUBE_API_KEY",
+    check: checkYouTubeKey,
+    page: "https://console.cloud.google.com/apis/credentials",
+    steps: [
+      "Free with a Google account: 10,000 units a day (a search costs 100, everything else 1).",
+      `  1. Enable "YouTube Data API v3" for a Google Cloud project: ${ENABLE_URL}`,
+      "  2. Create a key: https://console.cloud.google.com/apis/credentials  (Create credentials > API key)",
+      "     Restricting the key to YouTube Data API v3 is a good idea.",
+    ],
+  },
+  serpapi: {
+    label: "SerpApi",
+    keyName: "serpApiKey" as KeyName,
+    env: "SERPAPI_KEY",
+    check: checkKey,
+    page: KEY_PAGE,
+    steps: [`Get a key (free plan available) at ${KEY_PAGE}`],
+  },
+} as const
+
+/** Google API keys are "AIza" + 35 characters; anything else is taken for a SerpApi key. */
+export const guessProvider = (key: string): Provider => (/^AIza[\w-]{35}$/.test(key) ? "youtube" : "serpapi")
 
 const describe = (c: Extract<KeyCheck, { ok: true }>) =>
   [c.plan && `plan: ${c.plan}`, c.searchesLeft !== undefined && `searches left: ${c.searchesLeft}`].filter(Boolean).join(", ")
@@ -106,7 +147,7 @@ const CLIENT_JSON = `{
 async function offerClaudeCode(): Promise<void> {
   if (!hasClaude()) return
   if (spawnSync("claude", ["mcp", "get", "youtube-data"], { stdio: "ignore" }).status === 0) {
-    console.log("\nClaude Code already has a 'youtube-data' server. If its config sets SERPAPI_KEY, that key wins over the saved one.")
+    console.log("\nClaude Code already has a 'youtube-data' server. If its config sets SERPAPI_KEY or YOUTUBE_API_KEY, that key wins over the saved one.")
     return
   }
   if (!(await confirm("\nAdd it to Claude Code for all your projects (claude mcp add -s user)?"))) return
@@ -114,11 +155,28 @@ async function offerClaudeCode(): Promise<void> {
   if (r.status !== 0) console.log("Could not add it; run: claude mcp add youtube-data -s user -- npx -y youtube-data-mcp@latest")
 }
 
-export async function runSetup(): Promise<number> {
+async function chooseProvider(): Promise<Provider> {
+  console.log("Which API should video info, comments and search use?")
+  console.log("  1) YouTube Data API — official, free daily quota, needs a Google account")
+  console.log("  2) SerpApi          — search filters and chapters, 20 comments a page, paid beyond the free plan")
+  console.log("You can run setup again to add the other one; with both, the Data API goes first.")
+  for (;;) {
+    const answer = await readLine("Choose [1]: ")
+    if (answer === "" || answer === "1") return "youtube"
+    if (answer === "2") return "serpapi"
+  }
+}
+
+export async function runSetup(arg?: string): Promise<number> {
+  if (arg !== undefined && arg !== "youtube" && arg !== "serpapi") {
+    console.error(`Unknown provider "${arg}". Use: youtube-data-mcp setup [youtube|serpapi]`)
+    return 1
+  }
   const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY)
-  console.log("youtube-data-mcp setup — saves a SerpApi key for video info, comments and search.")
+  console.log("youtube-data-mcp setup — saves an API key for video info, comments and search.")
   console.log("(Transcripts work without a key.)\n")
 
+  let provider = arg as Provider | undefined
   let key: string
   let check: KeyCheck
   if (!interactive) {
@@ -128,27 +186,31 @@ export async function runSetup(): Promise<number> {
       console.error("No key on stdin. Run this in a terminal, or pipe the key in.")
       return 1
     }
-    check = await checkKey(key)
+    provider ??= guessProvider(key)
+    check = await PROVIDERS[provider].check(key)
   } else {
-    console.log(`Get a key (free plan available) at ${KEY_PAGE}`)
-    if (await confirm("Open that page in your browser?")) openInBrowser(KEY_PAGE)
+    provider ??= await chooseProvider()
+    const p = PROVIDERS[provider]
+    console.log(`\n${p.steps.join("\n")}`)
+    if (await confirm("Open the key page in your browser?")) openInBrowser(p.page)
     for (let attempt = 1; ; attempt++) {
-      key = await readLine("\nPaste your SerpApi API key: ", true)
+      key = await readLine(`\nPaste your ${p.label} key: `, true)
       if (!key) continue
       process.stdout.write("Checking the key... ")
-      check = await checkKey(key)
+      check = await p.check(key)
       if (check.ok || attempt === 3) break
       console.log(`not accepted: ${check.message}`)
     }
   }
 
+  const p = PROVIDERS[provider]
   if (!check.ok) {
-    console.error(`\nThe key was not accepted: ${check.message}`)
+    console.error(`\nThe ${p.label} key was not accepted: ${check.message}`)
     return 1
   }
   const details = describe(check)
   console.log(`OK${details ? ` (${details})` : ""}`)
-  console.log(`Saved to ${saveKey(key)} (readable by you only).`)
+  console.log(`Saved the ${p.label} key to ${saveKey(key, p.keyName)} (readable by you only).`)
 
   if (interactive) await offerClaudeCode()
   console.log(`\nOther MCP clients (Claude Desktop, Cursor, ...) need no key in their config now:\n${CLIENT_JSON}`)
@@ -157,29 +219,35 @@ export async function runSetup(): Promise<number> {
 }
 
 export async function runStatus(): Promise<number> {
-  const fromEnv = process.env.SERPAPI_KEY?.trim()
-  const saved = loadSavedKey()
-  const key = fromEnv || saved
-  if (!key) {
-    console.log(`No SerpApi key: SERPAPI_KEY is not set and ${keyFilePath()} has none.`)
-    console.log("Run `npx youtube-data-mcp setup` to save one. Transcripts work without a key.")
-    return 1
+  let working = 0
+  let found = 0
+  for (const p of [PROVIDERS.youtube, PROVIDERS.serpapi]) {
+    const fromEnv = process.env[p.env]?.trim()
+    const key = fromEnv || loadSavedKey(p.keyName)
+    if (!key) {
+      console.log(`${p.label}: no key (${p.env} is not set and ${keyFilePath()} has none)`)
+      continue
+    }
+    found++
+    const check = await p.check(key)
+    const from = fromEnv ? `${p.env} environment variable` : keyFilePath()
+    if (!check.ok) {
+      console.log(`${p.label}: key from ${from} was not accepted — ${check.message}`)
+      continue
+    }
+    working++
+    const details = describe(check)
+    console.log(`${p.label}: valid, key from ${from}${details ? ` — ${details}` : ""}`)
   }
-  console.log(`Key from: ${fromEnv ? "SERPAPI_KEY environment variable" : keyFilePath()}`)
-  const check = await checkKey(key)
-  if (!check.ok) {
-    console.log(`Not accepted by SerpApi: ${check.message}`)
-    return 1
-  }
-  const details = describe(check)
-  console.log(`Valid${details ? ` — ${details}` : ""}`)
-  return 0
+  if (!found) console.log("No API key. Run `npx youtube-data-mcp setup` to save one. Transcripts work without a key.")
+  else if (working) console.log(`Video info, comments and search use ${process.env.YOUTUBE_API_KEY?.trim() || loadSavedKey("youtubeApiKey") ? "the YouTube Data API first" : "SerpApi"}.`)
+  return working ? 0 : 1
 }
 
 /** Runs a CLI subcommand, or returns undefined when argv names none (start the server). */
 export function runCli(argv: string[]): Promise<number> | undefined {
   const [cmd] = argv
-  if (cmd === "setup") return runSetup().catch((e: Error) => (console.error(`\n${e.message}`), 1))
+  if (cmd === "setup") return runSetup(argv[1]).catch((e: Error) => (console.error(`\n${e.message}`), 1))
   if (cmd === "status") return runStatus().catch((e: Error) => (console.error(e.message), 1))
   if (cmd === "--help" || cmd === "-h" || cmd === "help") {
     console.log(
@@ -188,8 +256,9 @@ export function runCli(argv: string[]): Promise<number> | undefined {
         "",
         "  (none)    Start the MCP server on stdio",
         "  --http    Start the MCP server on Streamable HTTP (PORT, HOST)",
-        "  setup     Save and check a SerpApi key, optionally add the server to Claude Code",
-        "  status    Show where the key comes from, whether it works and searches left",
+        "  setup [youtube|serpapi]",
+        "            Save and check a YouTube Data API or SerpApi key, optionally add the server to Claude Code",
+        "  status    Show which keys are set, where they come from and whether they work",
       ].join("\n")
     )
     return Promise.resolve(0)

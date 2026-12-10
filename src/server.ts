@@ -24,7 +24,7 @@ export function createServer(): McpServer {
     },
     {
       instructions:
-        "Use getTranscript to read what a video says (no SerpApi key needed); long transcripts come in parts, so follow nextStartSec. getVideoInfo, getComments, getCommentReplies and searchYoutube call SerpApi and need SERPAPI_KEY. Comments and search are paged: pass the returned token back as pageToken. Identical calls within a few minutes are served from a cache and cost no SerpApi credit.",
+        "Use getTranscript to read what a video says (no API key needed); long transcripts come in parts, so follow nextStartSec. getVideoInfo, getComments, getCommentReplies and searchYoutube need YOUTUBE_API_KEY (YouTube Data API, free daily quota) or SERPAPI_KEY. Comments and search are paged: pass the returned token back as pageToken, unchanged. Identical calls within a few minutes are served from a cache and cost no quota or credit.",
       maxToolInputElements: 1_000,
       cacheHints: { "tools/list": STATIC_LIST, "prompts/list": STATIC_LIST, "resources/templates/list": STATIC_LIST },
     }

@@ -45,7 +45,8 @@ export function hostnames(v: string | undefined): string[] | undefined {
 
 export const config = {
   // The environment wins; otherwise the key saved by `youtube-data-mcp setup`.
-  serpApiKey: process.env.SERPAPI_KEY?.trim() || loadSavedKey() || "",
+  serpApiKey: process.env.SERPAPI_KEY?.trim() || loadSavedKey("serpApiKey") || "",
+  youtubeApiKey: process.env.YOUTUBE_API_KEY?.trim() || loadSavedKey("youtubeApiKey") || "",
   serpApiBaseUrl: "https://serpapi.com/search.json",
   requestTimeoutMs: positiveInt("REQUEST_TIMEOUT_MS", process.env.REQUEST_TIMEOUT_MS, 30_000),
   // "0" turns the cache off; anything else that is not a positive integer keeps the default.
@@ -62,7 +63,7 @@ export const config = {
 } as const
 
 export function validateConfig(): void {
-  if (!config.serpApiKey) {
-    console.error("Warning: SERPAPI_KEY is not set (run `npx youtube-data-mcp setup` to save one). getVideoInfo, getComments, getCommentReplies and searchYoutube will fail; getTranscript still works.")
+  if (!config.serpApiKey && !config.youtubeApiKey) {
+    console.error("Warning: no API key is set (run `npx youtube-data-mcp setup` to save a YouTube Data API or SerpApi key). getVideoInfo, getComments, getCommentReplies and searchYoutube will fail; getTranscript still works.")
   }
 }

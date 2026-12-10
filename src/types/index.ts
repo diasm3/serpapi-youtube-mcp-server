@@ -31,7 +31,7 @@ export const VideoInfoSchema = z.object({
   publishDate: z.string().optional(),
   channelName: z.string().optional(),
   commentCount: z.number().optional(),
-  commentsNextPageToken: z.string().optional().describe("Pass to getComments as pageToken"),
+  commentsNextPageToken: z.string().optional().describe("SerpApi only: pass to getComments as pageToken"),
   commentsSortingTokens: z.array(SortingTokenSchema).optional(),
 })
 
@@ -64,13 +64,13 @@ export const RepliesSchema = z.object({
 })
 
 // Search results keep only what a model needs to pick and open a result: no thumbnails,
-// no SerpApi bookkeeping. Array order is YouTube's ranking.
+// no provider bookkeeping. Array order is YouTube's ranking.
 export const SearchVideoSchema = z.object({
   videoId: z.string(),
   title: z.string(),
   url: z.string(),
   channelName: z.string().optional(),
-  published: z.string().optional().describe("Relative, in the hl language: \"2 years ago\""),
+  published: z.string().optional().describe("\"2 years ago\" (SerpApi, in the hl language) or an ISO date (YouTube Data API)"),
   views: z.number().optional(),
   length: z.string().optional().describe("\"3:46\"; absent for live streams"),
   description: z.string().optional().describe("Snippet, truncated by YouTube"),

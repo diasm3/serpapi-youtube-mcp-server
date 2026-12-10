@@ -2,24 +2,30 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.diasm3/youtube-data-mcp",
   "title": "YouTube Data",
-  "description": "YouTube transcripts (no API key), video info, comments and search via SerpApi.",
+  "description": "YouTube transcripts without a key; video info, comments, search via YouTube Data API or SerpApi.",
   "repository": {
     "url": "https://github.com/diasm3/serpapi-youtube-mcp-server",
     "source": "github"
   },
   "websiteUrl": "https://github.com/diasm3/serpapi-youtube-mcp-server",
-  "version": "3.2.0",
+  "version": "3.3.0",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "youtube-data-mcp",
-      "version": "3.2.0",
+      "version": "3.3.0",
       "transport": { "type": "stdio" },
       "environmentVariables": [
         {
+          "name": "YOUTUBE_API_KEY",
+          "description": "YouTube Data API v3 key (free daily quota) for video info, comments and search. Transcripts work without it.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
           "name": "SERPAPI_KEY",
-          "description": "SerpApi key for video info, comments and search. Transcripts work without it.",
+          "description": "SerpApi key, an alternative or fallback to YOUTUBE_API_KEY. Transcripts work without it.",
           "isRequired": false,
           "isSecret": true
         }

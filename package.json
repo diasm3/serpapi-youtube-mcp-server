@@ -1,6 +1,6 @@
 {
   "name": "youtube-data-mcp",
-  "version": "3.2.0",
+  "version": "3.3.0",
   "description": "MCP server for YouTube data — transcripts, video info, comments, and search (MCP TypeScript SDK v2, spec 2026-07-28)",
   "type": "module",
   "main": "build/index.js",
@@ -26,6 +26,7 @@
     "transcript",
     "comments",
     "serpapi",
+    "youtube-data-api",
     "model-context-protocol"
   ],
   "dependencies": {

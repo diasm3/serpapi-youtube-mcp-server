@@ -47,7 +47,7 @@ export function registerPrompts(server: McpServer): void {
       description: "Collect several pages of a video's comments and report what viewers think: themes, sentiment, praise, complaints and requests.",
       argsSchema: z.object({
         url: z.string().describe("YouTube video URL or ID"),
-        pages: z.string().optional().describe("Pages of ~20 comments to read, 1-10 (default 3). Each page uses one SerpApi credit"),
+        pages: z.string().optional().describe("Pages of comments to read, 1-10 (default 3). Each page uses one API call"),
         language: z.string().optional().describe("Language of the report (default: yours)"),
       }),
       icons: ICONS,
